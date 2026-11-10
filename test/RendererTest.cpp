@@ -95,6 +95,9 @@ struct Files
     write(dir / "styles" / "land.json",
           R"({"layers": [{"id": "land", "type": "fill", "source-layer": "land",
                           "paint": {"fill-color": "#00ff00"}}]})");
+    write(dir / "styles" / "nolayers.json",
+          R"({"layers": [{"id": "nothing", "type": "fill",
+                          "paint": {"fill-color": "#ff0000"}}]})");
     write(dir / "styles" / "background.json",
           R"({"layers": [{"id": "background", "type": "background",
                           "paint": {"background-color": "#0000ff"}}]})");
@@ -172,11 +175,14 @@ BOOST_FIXTURE_TEST_CASE(precision_out_of_range, Fixture)
 
 BOOST_FIXTURE_TEST_CASE(overzoomed_tile_after_rendering_without_source_layers, Fixture)
 {
-  // The style uses no layer of the data, so the tile is decoded without layers
+  // The style reads the data but uses none of its layers, so the tile is decoded without
+  // layers. A background only style reads no data at all.
   MapOptions options;
   options.dataset = "world";
-  options.style = "background";
+  options.style = "nolayers";
   BOOST_CHECK_EQUAL(render(options)->tiles, 1U);
+  options.style = "background";
+  BOOST_CHECK_EQUAL(render(options)->tiles, 0U);
 
   // A tile below the last zoom level of the data is cut from all the layers of its ancestor
   auto data = renderer.getVectorTile("world", 1, 0, 0);

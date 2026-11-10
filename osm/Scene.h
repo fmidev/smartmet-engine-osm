@@ -11,7 +11,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -39,6 +41,10 @@ struct MapOptions
   double margin = 0;                  // extra pixels to render outside the image
   int precision = 1;                  // decimals in pixel coordinates
   int maxTiles = 400;                 // the zoom level is reduced if more tiles are needed
+
+  // Datasets of the style sources by source id, overriding the automatic choice.
+  // A dataset may be pinned to a version of its files with name@version.
+  std::map<std::string, std::string> sources;
 };
 
 struct SceneElement

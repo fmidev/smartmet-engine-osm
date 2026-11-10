@@ -16,6 +16,8 @@
 
 #include "MvtTile.h"
 #include <json/json.h>
+#include <array>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -81,12 +83,32 @@ struct Value
   static Value fromProperty(const Mvt::PropertyValue& value);
 };
 
-// Evaluation context
+// Evaluation context. The tile coordinates locate the feature geometry for "within".
 struct Context
 {
   double zoom = 0;
   const Mvt::Layer* layer = nullptr;
   const Mvt::Feature* feature = nullptr;
+  int tileZ = -1;  // -1 if the tile is not known
+  uint32_t tileX = 0;
+  uint32_t tileY = 0;
+};
+
+// Polygons in longitudes and latitudes for "within"
+struct GeoPolygons
+{
+  // polygons of rings of (lon, lat) points, the first ring of a polygon is the exterior
+  std::vector<std::vector<std::vector<std::pair<double, double>>>> polygons;
+  double west = 180;
+  double south = 90;
+  double east = -180;
+  double north = -90;
+
+  // Edges by latitude band for fast point in polygon tests, built by index()
+  std::vector<std::vector<std::array<double, 4>>> bands;
+
+  void index();
+  bool contains(double lon, double lat) const;
 };
 
 class Expression
@@ -118,6 +140,7 @@ class Expression
   std::vector<double> itsStops;           // interpolate/step inputs
   std::vector<std::vector<Value>> itsLabels;  // match labels
   double itsBase = 1;                     // interpolation base
+  std::shared_ptr<const GeoPolygons> itsPolygons;  // within
   bool itsDataDependent = false;
   bool itsZoomDependent = false;
 };

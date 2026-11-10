@@ -90,12 +90,24 @@ when files overlap, the more detailed one wins, then the smaller one.
 ### Versioned file names
 
 Files whose names differ only by a version suffix of at least eight digits after `-`,
-`_` or `.` are versions of the same file, and only the newest one is used:
+`_` or `.` are versions of the same file, and only the newest one is used. The digits
+may be followed by one lower case letter for further releases of the same day, which are
+newer than the plain date:
 
 ```
 protomaps/planet-20261017.pmtiles    ignored once the next version is in place
 protomaps/planet-20261117.pmtiles    used
+nls/nls-20261105b.pmtiles            ignored
+nls/nls-20261106.pmtiles             used
 ```
+
+Every version present is also available as a dataset of its own, `name@version`, for
+styles which must not change when the data is updated (attributes in OpenStreetMap
+change, and a style may need exceptions for the data of a given date). The pinned
+dataset has the files of that version and the files without a version:
+`protomaps@20261017` above is `planet-20261017.pmtiles`, `nls@20261105b` is
+`nls-20261105b.pmtiles`. Pinned datasets are not listed by `getDatasets()`; a style or a
+WMS layer selects them as described in §5. The database backend does not pin versions.
 
 A single file directly in the data directory gives its dataset the name without the
 suffix (`planet-20261117.pmtiles` is the dataset `planet`). New versions can thus be
@@ -254,7 +266,9 @@ a `dynamic_pointer_cast` would reference the engine's type information.
 
 `MapOptions` selects the dataset and the style and controls the rendering: `labels`,
 `icons`, `include`/`exclude` (style layer ids, `*` suffix for prefixes), `zoom` or
-`zoomOffset`, `fontFamily`, `margin`, `precision` and `maxTiles`.
+`zoomOffset`, `fontFamily`, `margin`, `precision` and `maxTiles`. `sources` gives the
+datasets of the sources of a style with several sources (§5), for example
+`{"nls": "nls@20261106"}`.
 
 ## 5. Rendering
 
@@ -278,17 +292,60 @@ a `dynamic_pointer_cast` would reference the engine's type information.
    higher in the style first and then by `symbol-sort-key`, trying each
    `text-variable-anchor` and skipping colliding labels.
 
-Supported style features: background, fill, line and point symbol layers; expressions
-(`get`, `has`, comparisons, `all`/`any`/`none`, `in`, `match`, `case`, `coalesce`,
-`interpolate` (linear, exponential), `step`, `zoom`, `geometry-type`, `format`, `concat`,
-arithmetic, string functions, `let`/`var`), legacy filters and legacy property functions;
+Supported style features: background, fill, line, circle and point symbol layers;
+expressions (`get` and `has` also with a computed property name, comparisons,
+`all`/`any`/`none`, `in`, `match`, `case`, `coalesce`, `interpolate` (linear, exponential),
+`step`, `zoom`, `geometry-type`, `within`, `format`, `concat`, arithmetic, string
+functions, `let`/`var`), legacy filters and legacy property functions;
 `fill-color/opacity`, `line-color/width/gap-width/opacity/dasharray`, `line-cap/join`,
-`text-field/size/font/transform/max-width/letter-spacing/anchor/variable-anchor/offset/
-radial-offset/padding`, `text-color/halo-color/halo-width/opacity`, `symbol-sort-key`.
+`circle-radius/color/opacity/stroke-width/stroke-color/stroke-opacity`,
+`text-field/size/font/transform/max-width/letter-spacing/anchor/variable-anchor/
+variable-anchor-offset/offset/radial-offset/padding/allow-overlap/ignore-placement`,
+`icon-allow-overlap/ignore-placement`, `text-color/halo-color/halo-width/opacity`,
+`symbol-sort-key`.
+
+`within` takes a GeoJSON Polygon, MultiPolygon, Feature or FeatureCollection in
+longitudes and latitudes and, like MapLibre, is true for point and line features whose
+points are all inside it, false for polygons. The polygon edges are indexed by latitude
+bands, so a polygon of a thousand points costs little per feature.
 
 Not rendered: line labels (`symbol-placement: line`), icons (drawn as dots when `icons`
-is set), fill and line patterns, `fill-extrusion`, raster, hillshade and heatmap layers.
-Unsupported expressions evaluate to null and are reported once on standard error.
+is set), fill and line patterns, `fill-extrusion`, raster, hillshade and heatmap layers,
+and layers of GeoJSON and raster sources. Unsupported expressions evaluate to null and
+are reported once on standard error.
+
+### Styles with several sources
+
+A style may combine datasets of different schemas, for example the Protomaps world with
+the NLS (Maanmittauslaitos) tiles of Finland from
+[fmi-nls-tiles](https://github.com/fmidev/fmi-nls-tiles), which is what the `meteo-*-nls`
+styles and the www.fmi.fi styles of [fmi-protomaps](https://github.com/fmidev/fmi-protomaps)
+do. Each layer is rendered from the dataset of its source. The dataset of a source is,
+in order of preference:
+
+1. the dataset given for the source in `MapOptions::sources` (the `sources` setting of
+   the WMS layer)
+2. the dataset of the request, if the style has only one source: single source styles
+   work with any dataset of their schema, as before
+3. for a source with a URL, the dataset named by the last component of the URL without
+   the extension, pinned to the version in the name if that version is available:
+   `pmtiles://nls`, `pmtiles://{nls}` and `https://cdn/nls.json` mean the dataset `nls`,
+   `https://cdn/nls-20261106.json` the dataset `nls@20261106`. If no dataset has that
+   name, the dataset named like the source, likewise pinned to a version at the start of
+   the name: the source `protomaps` with the URL `.../20260923-earth-z9.json` means
+   `protomaps@20260923`. A version which is not available is reported once and the
+   newest version is used instead.
+4. the dataset of the request
+5. the dataset named like the source
+
+The styles of fmi-protomaps thus work unchanged once the datasets `nls` and `protomaps`
+are installed, and render the data versions they name if those are present.
+
+The source `maxzoom` is honoured: the tiles above it are cut from the tiles at that
+zoom (overzoomed), so a map can be drawn from the same tiles at every scale as the fixed
+maps of fmi-protomaps are. No tiles are drawn below the source `minzoom`.
+
+The attribution of the scene combines the attributions of the datasets used.
 
 Fonts are SVG font families: `Noto Sans Bold Italic` becomes family "Noto Sans" with weight
 and style, followed by the fallback `fontFamily`. The server needs the fonts installed for
@@ -313,6 +370,39 @@ The engine ships styles for the Protomaps schema, generated by `styles/generate.
 | `versatiles-gray`, `versatiles-gray-dark` | VersaTiles, MIT | Good, neutral grey |
 | `protomaps-white`, `protomaps-grayscale`, `protomaps-black` | Protomaps data visualization flavors, CC0 | Usable; full road network and points of interest at city scale |
 | `protomaps-light`, `protomaps-dark`, `versatiles-muted`, `versatiles-colorful` | General purpose maps | Too busy: coloured landcover, roads and points of interest compete with the data colours |
+
+The `meteo-*-nls` styles (`meteo-light-nls`, `meteo-dark-nls`, `meteo-white-nls`) are the
+meteo styles with Finland from the NLS tiles of
+[fmi-nls-tiles](https://github.com/fmidev/fmi-nls-tiles) (© Maanmittauslaitos, CC BY 4.0,
+which the maps must credit). They need a second dataset `nls`, for example
+`/smartmet/data/osm/nls/nls-20261106.pmtiles` from a release of that repository.
+Inside Finland the Protomaps roads, region boundaries and place names are replaced by the
+NLS ones: main roads (valtatiet) at every zoom level, kantatiet from zoom 6 and seututiet
+from zoom 8, the current maakunta boundaries, NLS lakes, and the place names NLS shows
+at each scale, the maakuntakeskukset first. The NLS names are placed before the
+Protomaps names, so Finnish places win over the names across the border. The place
+names are in the place's own language (Helsinki, Mariehamn, Jakobstad).
+
+Finland is `styles/finland.geojson`, a simplified Natural Earth polygon extended to the
+sea but not into the neighbouring countries, used with `within` expressions.
+
+The Protomaps based styles (`protomaps-*`, `meteo-*`) correct the following problems of
+the Protomaps data:
+
+| Problem | Correction |
+|---|---|
+| Region boundaries come from Natural Earth below zoom 6 and are outdated: Finnish municipalities belong to their former regions and jump to the current ones at zoom 6 | Region boundaries are drawn from zoom 6 only (in the `-nls` styles Finland has the NLS maakunta boundaries at every zoom) |
+| Disputed borders (Crimea, Kashmir...) are ordinary country borders; the maritime border of the Kerch Strait disappears at zoom 6 | Disputed country borders are drawn dotted by the layer `boundaries_country_disputed`, which an installation can leave out with `"exclude": ["boundaries*disputed"]` |
+| The meteo styles hid the main roads which the data has from zoom 3 (motorways) and 6 (trunk roads) | Motorways from zoom 3, trunk and primary roads from zoom 6 |
+| Near the Finnish border small Russian towns appear before larger Finnish ones (Svetogorsk with 16 000 inhabitants at zoom 6, Imatra with 25 000 at zoom 8), because Protomaps ranks places by population relative to their surroundings | Within about 100 km of Finland (`styles/finland-near.geojson`) the localities below zoom 7 need 50 000 inhabitants, on both sides of the border |
+| Finnish city districts (kaupunginosa, `place=suburb`, Vuosaari) are classified as neighbourhoods from zoom 13 and their parts (osa-alue, `place=quarter`, Meri-Rastila) as macrohoods from zoom 11, so the parts are shown first | In Finland the macrohoods are drawn from zoom 13 only, and after the neighbourhoods |
+
+The place names of the low zoom levels lack some maakuntakeskukset (Turku and Oulu appear
+at zoom 6, Seinäjoki at 8), and have no country code for rules per country. The `-nls`
+styles, or the place names of the WMS `location` layer, are the solution for Finland.
+
+`styles/generate.mjs` validates the generated styles with the MapLibre style
+specification, so the styles work in MapLibre clients too.
 
 The `coastline-*` styles are transparent overlays to draw on top of weather data:
 

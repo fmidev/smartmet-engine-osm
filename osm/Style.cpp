@@ -41,7 +41,33 @@ LayerType layer_type(const std::string& type)
     return LayerType::Line;
   if (type == "symbol")
     return LayerType::Symbol;
+  if (type == "circle")
+    return LayerType::Circle;
   return LayerType::Other;
+}
+
+// The vector sources of a style. Other sources are not rendered.
+std::map<std::string, StyleSource> vector_sources(const Json::Value& theSources)
+{
+  std::map<std::string, StyleSource> ret;
+  if (!theSources.isObject())
+    return ret;
+  for (const auto& id : theSources.getMemberNames())
+  {
+    const auto& json = theSources[id];
+    if (!json.isObject() || json.get("type", "").asString() != "vector")
+      continue;
+    StyleSource source;
+    source.id = id;
+    source.url = json.get("url", "").asString();
+    const auto& tiles = json["tiles"];
+    if (source.url.empty() && tiles.isArray() && !tiles.empty())
+      source.url = tiles[0].asString();
+    source.minzoom = std::clamp(json.get("minzoom", 0).asInt(), 0, 30);
+    source.maxzoom = std::clamp(json.get("maxzoom", 30).asInt(), source.minzoom, 30);
+    ret.emplace(id, std::move(source));
+  }
+  return ret;
 }
 
 // Style names are restricted so that they cannot refer outside the style directory
@@ -87,6 +113,8 @@ Style::Style(const std::filesystem::path& theFile)
       throw Fmi::Exception(BCP, "Failed to parse style").addParameter("error", errors);
 
     itsTitle = itsJson.get("name", itsName).asString();
+    itsSources = vector_sources(itsJson["sources"]);
+    const bool has_sources = itsJson["sources"].isObject();
 
     const auto& layers = itsJson["layers"];
     if (!layers.isArray())
@@ -102,7 +130,13 @@ Style::Style(const std::filesystem::path& theFile)
         if (layer.type == LayerType::Other)
           continue;
 
+        layer.source = json.get("source", "").asString();
         layer.sourceLayer = json.get("source-layer", "").asString();
+
+        // Layers of GeoJSON, raster and other sources are not rendered
+        if (layer.type != LayerType::Background && has_sources &&
+            itsJson["sources"].isMember(layer.source) && itsSources.count(layer.source) == 0)
+          continue;
         layer.minzoom = json.get("minzoom", 0.0).asDouble();
         layer.maxzoom = json.get("maxzoom", 24.0).asDouble();
 
@@ -127,7 +161,10 @@ Style::Style(const std::filesystem::path& theFile)
         }
 
         if (!layer.sourceLayer.empty())
+        {
           itsSourceLayers.insert(layer.sourceLayer);
+          itsSourceLayersBySource[layer.source].insert(layer.sourceLayer);
+        }
         itsLayers.push_back(std::move(layer));
       }
       catch (...)
@@ -144,6 +181,15 @@ Style::Style(const std::filesystem::path& theFile)
     throw Fmi::Exception::Trace(BCP, "Failed to read map style")
         .addParameter("file", theFile.string());
   }
+}
+
+// ----------------------------------------------------------------------
+
+const std::set<std::string>& Style::sourceLayers(const std::string& theSource) const
+{
+  static const std::set<std::string> empty;
+  auto it = itsSourceLayersBySource.find(theSource);
+  return it == itsSourceLayersBySource.end() ? empty : it->second;
 }
 
 // ----------------------------------------------------------------------

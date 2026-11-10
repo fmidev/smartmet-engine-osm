@@ -50,6 +50,7 @@ enum class Expression::Op
   Step,
   Zoom,
   GeometryType,
+  Within,
   Concat,
   ToString,
   ToNumber,
@@ -252,6 +253,62 @@ Expression geometry_type()
   return e;
 }
 
+// ----------------------------------------------------------------------
+/*!
+ * \brief Polygons of a GeoJSON Polygon, MultiPolygon, Feature or FeatureCollection
+ */
+// ----------------------------------------------------------------------
+
+void add_polygon(const Json::Value& rings, GeoPolygons& out)
+{
+  if (!rings.isArray())
+    return;
+  std::vector<std::vector<std::pair<double, double>>> polygon;
+  for (const auto& ring : rings)
+  {
+    if (!ring.isArray())
+      continue;
+    std::vector<std::pair<double, double>> points;
+    for (const auto& p : ring)
+    {
+      if (!p.isArray() || p.size() < 2 || !p[0].isNumeric() || !p[1].isNumeric())
+        continue;
+      const double lon = p[0].asDouble();
+      const double lat = p[1].asDouble();
+      points.emplace_back(lon, lat);
+      out.west = std::min(out.west, lon);
+      out.east = std::max(out.east, lon);
+      out.south = std::min(out.south, lat);
+      out.north = std::max(out.north, lat);
+    }
+    if (points.size() >= 3)
+      polygon.push_back(std::move(points));
+  }
+  if (!polygon.empty())
+    out.polygons.push_back(std::move(polygon));
+}
+
+void add_geojson(const Json::Value& json, GeoPolygons& out)
+{
+  if (!json.isObject())
+    return;
+  const auto type = json.get("type", "").asString();
+  if (type == "Polygon")
+    add_polygon(json["coordinates"], out);
+  else if (type == "MultiPolygon")
+  {
+    for (const auto& polygon : json["coordinates"])
+      add_polygon(polygon, out);
+  }
+  else if (type == "Feature")
+    add_geojson(json["geometry"], out);
+  else if (type == "FeatureCollection")
+  {
+    for (const auto& feature : json["features"])
+      add_geojson(feature, out);
+  }
+}
+
 Expression zoom()
 {
   Expression e;
@@ -362,7 +419,7 @@ Expression compile_value(const Json::Value& json, const Scope& scope)
   return literal(Value::fromJson(json));
 }
 
-Expression compile_get(const Json::Value& json, const Scope& /* scope */)
+Expression compile_get(const Json::Value& json, const Scope& scope)
 {
   const std::string name = json[0].asString();
   if (json.size() == 2 && json[1].isString())
@@ -370,6 +427,14 @@ Expression compile_get(const Json::Value& json, const Scope& /* scope */)
     if (name == "get")
       return get(json[1].asString());
     return has(json[1].asString(), name == "!has");
+  }
+  // A computed property name: ["get", ["concat", "name:", ["get", "lang"]]]
+  if (json.size() == 2 && is_expression(json[1]))
+  {
+    auto e = make(name == "get" ? Op::Get : (name == "has" ? Op::Has : Op::NotHas),
+                  {compile_expression(json[1], scope)});
+    e.itsDataDependent = true;
+    return e;
   }
   warn(fmt::format("unsupported form of '{}'", name));
   return literal(Value());
@@ -469,6 +534,24 @@ Expression compile_step(const Json::Value& json, const Scope& scope)
   return ret;
 }
 
+Expression compile_within(const Json::Value& json, const Scope& /* scope */)
+{
+  auto polygons = std::make_shared<GeoPolygons>();
+  if (json.size() == 2)
+    add_geojson(json[1], *polygons);
+  if (polygons->polygons.empty())
+  {
+    warn("'within' needs a GeoJSON Polygon or MultiPolygon");
+    return literal(Value(false));
+  }
+  polygons->index();
+  Expression e;
+  e.itsOp = Op::Within;
+  e.itsPolygons = std::move(polygons);
+  e.itsDataDependent = true;
+  return e;
+}
+
 using Compiler = Expression (*)(const Json::Value& json, const Scope& scope);
 
 // The special operators with compilers of their own. Feature and rendering state
@@ -503,7 +586,8 @@ const std::map<std::string, Compiler> special_compilers = {
     {"interpolate", compile_interpolate},
     {"interpolate-hcl", compile_interpolate},
     {"interpolate-lab", compile_interpolate},
-    {"step", compile_step}};
+    {"step", compile_step},
+    {"within", compile_within}};
 
 Expression compile_expression(const Json::Value& json, const Scope& scope)
 {
@@ -1128,17 +1212,26 @@ Expression Expression::compileFilter(const Json::Value& theJson)
 
 namespace
 {
+// The property name of get/has: fixed, or computed by the argument
+std::string property_key(const Expression& e, const Context& ctx)
+{
+  if (e.itsArgs.empty())
+    return e.itsKey;
+  return e.itsArgs[0].evaluate(ctx).toString();
+}
+
 Value eval_get(const Expression& e, const Context& ctx)
 {
   if (ctx.layer == nullptr || ctx.feature == nullptr)
     return {};
-  const auto* v = ctx.layer->get(*ctx.feature, e.itsKey);
+  const auto* v = ctx.layer->get(*ctx.feature, property_key(e, ctx));
   return v ? Value::fromProperty(*v) : Value();
 }
 
 Value eval_has(const Expression& e, const Context& ctx)
 {
-  bool found = (ctx.layer && ctx.feature && ctx.layer->get(*ctx.feature, e.itsKey) != nullptr);
+  bool found =
+      (ctx.layer && ctx.feature && ctx.layer->get(*ctx.feature, property_key(e, ctx)) != nullptr);
   return Value(e.itsOp == Op::Has ? found : !found);
 }
 
@@ -1253,6 +1346,34 @@ Value eval_step(const Expression& e, const Context& ctx)
   while (i < e.itsStops.size() && *x >= e.itsStops[i])
     ++i;
   return args[i + 1].evaluate(ctx);
+}
+
+// Is the point or line feature completely within the polygons? MapLibre evaluates
+// "within" for points and lines only, false for polygons. Lines are tested by their
+// vertices.
+Value eval_within(const Expression& e, const Context& ctx)
+{
+  if (ctx.feature == nullptr || ctx.layer == nullptr || ctx.tileZ < 0 || !e.itsPolygons)
+    return Value(false);
+  const auto type = ctx.feature->type;
+  if (type != Mvt::GeomType::Point && type != Mvt::GeomType::LineString)
+    return Value(false);
+
+  const double n = std::ldexp(1.0, ctx.tileZ);
+  const double extent = ctx.layer->extent;
+  bool any = false;
+  for (const auto& part : ctx.feature->parts)
+    for (const auto& p : part)
+    {
+      const double tx = (ctx.tileX + p.x / extent) / n;
+      const double ty = (ctx.tileY + p.y / extent) / n;
+      const double lon = tx * 360.0 - 180.0;
+      const double lat = 180.0 / M_PI * std::atan(std::sinh(M_PI * (1 - 2 * ty)));
+      if (!e.itsPolygons->contains(lon, lat))
+        return Value(false);
+      any = true;
+    }
+  return Value(any);
 }
 
 Value eval_geometry_type(const Context& ctx)
@@ -1477,6 +1598,8 @@ Value Expression::evaluate(const Context& ctx) const
       return Value(ctx.zoom);
     case Op::GeometryType:
       return eval_geometry_type(ctx);
+    case Op::Within:
+      return eval_within(*this, ctx);
     case Op::Concat:
       return eval_concat(*this, ctx);
     case Op::ToString:
@@ -1513,6 +1636,61 @@ Value Expression::evaluate(const Context& ctx) const
       return eval_rgba(*this, ctx);
   }
   return {};
+}
+
+// ----------------------------------------------------------------------
+/*!
+ * \brief Point in polygons by the even-odd rule within each polygon
+ */
+// ----------------------------------------------------------------------
+
+void GeoPolygons::index()
+{
+  constexpr std::size_t nbands = 256;
+  bands.assign(nbands, {});
+  const double height = (north - south) / nbands;
+  if (!(height > 0))
+    return;
+  for (const auto& polygon : polygons)
+    for (const auto& ring : polygon)
+    {
+      const std::size_t n = ring.size();
+      for (std::size_t i = 0, j = n - 1; i < n; j = i++)
+      {
+        const auto [x1, y1] = ring[j];
+        const auto [x2, y2] = ring[i];
+        if (y1 == y2)
+          continue;  // never crossed by a horizontal ray in the even-odd test
+        auto b1 = static_cast<std::size_t>(
+            std::clamp((std::min(y1, y2) - south) / height, 0.0, nbands - 1.0));
+        auto b2 = static_cast<std::size_t>(
+            std::clamp((std::max(y1, y2) - south) / height, 0.0, nbands - 1.0));
+        for (auto b = b1; b <= b2; b++)
+          bands[b].push_back({x1, y1, x2, y2});
+      }
+    }
+}
+
+// Even-odd rule over all rings: the polygons of a valid MultiPolygon do not overlap,
+// so a point is inside an odd number of rings exactly when it is inside the area.
+bool GeoPolygons::contains(double lon, double lat) const
+{
+  if (lon < west || lon > east || lat < south || lat > north || bands.empty())
+    return false;
+  const double height = (north - south) / bands.size();
+  const auto b =
+      static_cast<std::size_t>(std::clamp((lat - south) / height, 0.0, bands.size() - 1.0));
+  bool inside = false;
+  for (const auto& e : bands[b])
+  {
+    const double xi = e[2];
+    const double yi = e[3];
+    const double xj = e[0];
+    const double yj = e[1];
+    if ((yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi)
+      inside = !inside;
+  }
+  return inside;
 }
 
 }  // namespace OSM

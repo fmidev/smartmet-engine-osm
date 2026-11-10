@@ -18,6 +18,8 @@
  * suffix (planet-20261017.pmtiles, planet-20261117.pmtiles) only the newest
  * version is used, so new versions can be installed without touching the
  * old ones, which can then be deleted once the servers have switched.
+ * Every version present is also available as the dataset name@version
+ * (protomaps@20261017), for styles which must use the data of a given date.
  *
  * Files on network file systems are read with pread (see PMTilesReader).
  * If a read fails because the file was replaced, the store rescans and
@@ -86,6 +88,23 @@ struct DatasetInfo
   std::vector<FileInfo> files; // most detailed first
 };
 
+// Series name and version of a file name stem: planet-20261017 -> {planet, 20261017},
+// nls-20261105b -> {nls, 20261105b}, other names -> {name, ""}
+std::pair<std::string, std::string> splitVersion(const std::string& theStem);
+
+// True if version a is older than version b
+bool versionLess(const std::string& theA, const std::string& theB);
+
+// Name of the dataset pinned to a version of its files, and the test for one
+inline std::string pinnedName(const std::string& theDataset, const std::string& theVersion)
+{
+  return theDataset + '@' + theVersion;
+}
+inline bool isPinned(const std::string& theDataset)
+{
+  return theDataset.find('@') != std::string::npos;
+}
+
 // A decompressed tile
 struct Tile
 {
@@ -111,7 +130,13 @@ class TileStore
   // Scan the directories and the database and update the datasets. Thread-safe.
   void rescan();
 
+  // The datasets, without the pinned versions
   std::vector<std::string> datasets() const;
+
+  // The versions of a dataset which can be pinned with name@version, oldest first
+  std::vector<std::string> versions(const std::string& theDataset) const;
+
+  // Information on a dataset or a pinned version of one (name@version)
   std::optional<DatasetInfo> info(const std::string& theDataset) const;
 
   // Most detailed available tile at or above the given tile

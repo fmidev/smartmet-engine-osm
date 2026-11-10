@@ -39,8 +39,11 @@
 #include <charconv>
 #include <cmath>
 #include <initializer_list>
+#include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <tuple>
 #include <variant>
@@ -670,6 +673,7 @@ struct Label
   std::vector<std::string> lines;
   double size = 16;
   std::vector<std::string> anchors;
+  std::vector<std::pair<double, double>> anchorOffsets;  // text-variable-anchor-offset, pixels
   double dx = 0;  // text-offset in pixels
   double dy = 0;
   double radial = 0;  // text-radial-offset in pixels
@@ -677,6 +681,10 @@ struct Label
   double padding = 2;
   bool icon = false;
   double iconRadius = 0;
+  bool textAllowOverlap = false;     // placed even if it collides
+  bool textIgnorePlacement = false;  // others may be placed over it
+  bool iconAllowOverlap = false;
+  bool iconIgnorePlacement = false;
   std::vector<std::pair<std::string, std::string>> attributes;  // presentation
   std::string iconColor;
   std::string iconStroke;
@@ -817,6 +825,11 @@ struct SymbolProperties
         letterSpacing(layer.layoutProperty("text-letter-spacing"), zctx, Value(0.0)),
         textAnchor(layer.layoutProperty("text-anchor"), zctx, Value(std::string("center"))),
         variableAnchor(layer.layoutProperty("text-variable-anchor"), zctx, Value()),
+        variableAnchorOffset(layer.layoutProperty("text-variable-anchor-offset"), zctx, Value()),
+        textAllowOverlap(layer.layoutProperty("text-allow-overlap"), zctx, Value(false)),
+        textIgnorePlacement(layer.layoutProperty("text-ignore-placement"), zctx, Value(false)),
+        iconAllowOverlap(layer.layoutProperty("icon-allow-overlap"), zctx, Value(false)),
+        iconIgnorePlacement(layer.layoutProperty("icon-ignore-placement"), zctx, Value(false)),
         textOffset(layer.layoutProperty("text-offset"), zctx, Value()),
         radialOffset(layer.layoutProperty("text-radial-offset"), zctx, Value(0.0)),
         textPadding(layer.layoutProperty("text-padding"), zctx, Value(2.0)),
@@ -840,6 +853,11 @@ struct SymbolProperties
   Property letterSpacing;
   Property textAnchor;
   Property variableAnchor;
+  Property variableAnchorOffset;
+  Property textAllowOverlap;
+  Property textIgnorePlacement;
+  Property iconAllowOverlap;
+  Property iconIgnorePlacement;
   Property textOffset;
   Property radialOffset;
   Property textPadding;
@@ -864,6 +882,26 @@ void layout_text(const SymbolProperties& props,
   label.padding = props.textPadding.number(ctx);
   const double maxwidth = props.textMaxWidth.number(ctx);
   label.lines = wrap(text, static_cast<std::size_t>(std::max(1.0, maxwidth / 0.55)));
+
+  // text-variable-anchor-offset: anchors and their offsets in ems, alternating
+  auto anchorOffsets = props.variableAnchorOffset(ctx);
+  if (anchorOffsets.type == Value::Type::Array && anchorOffsets.array.size() >= 2)
+  {
+    const auto& a = anchorOffsets.array;
+    for (std::size_t i = 0; i + 1 < a.size(); i += 2)
+    {
+      double ox = 0;
+      double oy = 0;
+      if (a[i + 1].type == Value::Type::Array && a[i + 1].array.size() == 2)
+      {
+        ox = a[i + 1].array[0].toNumber().value_or(0) * label.size;
+        oy = a[i + 1].array[1].toNumber().value_or(0) * label.size;
+      }
+      label.anchors.push_back(a[i].toString());
+      label.anchorOffsets.emplace_back(ox, oy);
+    }
+    return;
+  }
 
   auto anchors = props.variableAnchor(ctx);
   if (anchors.type == Value::Type::Array && !anchors.array.empty())
@@ -956,6 +994,10 @@ std::optional<Label> make_label(const SymbolProperties& props,
 
   Label label;
   label.sortKey = props.sortKey.number(ctx);
+  label.textAllowOverlap = props.textAllowOverlap(ctx).truthy();
+  label.textIgnorePlacement = props.textIgnorePlacement(ctx).truthy();
+  label.iconAllowOverlap = props.iconAllowOverlap(ctx).truthy();
+  label.iconIgnorePlacement = props.iconIgnorePlacement(ctx).truthy();
   layout_text(props, ctx, text, label);
   if (!style_text(props, ctx, options, label))
     return {};
@@ -1031,7 +1073,7 @@ void collect_labels(const StyleLayer& layer,
       if (feature.type != Mvt::GeomType::Point)
         continue;
 
-      const Context ctx{zoom, mvtlayer, &feature};
+      const Context ctx{zoom, mvtlayer, &feature, work.z, work.x, work.y};
       if (layer.filter && !layer.filter->evaluate(ctx).truthy())
         continue;
 
@@ -1056,11 +1098,11 @@ double radial_offset(double anchor, double radial)
 }
 
 // Offset of the text from the anchor point
-std::pair<double, double> anchor_offset(const Label& label,
-                                        const std::string& anchor,
-                                        double h,
-                                        double v)
+std::pair<double, double> anchor_offset(
+    const Label& label, std::size_t index, const std::string& anchor, double h, double v)
 {
+  if (index < label.anchorOffsets.size())
+    return label.anchorOffsets[index];
   if (label.radial != 0 && anchor != "center")
     return {radial_offset(h, label.radial), radial_offset(v, label.radial)};
   if (label.icon && anchor == "center" && label.dx == 0 && label.dy == 0)
@@ -1135,7 +1177,7 @@ class LabelPlacer
     {
       const double r = label.iconRadius + 1;
       iconbox = Box2{label.x - r, label.y - r, label.x + r, label.y + r};
-      if (!isFree(*iconbox))
+      if (!label.iconAllowOverlap && !isFree(*iconbox))
         return;
     }
 
@@ -1146,8 +1188,8 @@ class LabelPlacer
       return;
     }
 
-    for (const auto& anchor : label.anchors)
-      if (placeText(label, anchor, iconbox))
+    for (std::size_t i = 0; i < label.anchors.size(); i++)
+      if (placeText(label, i, iconbox))
         return;
   }
 
@@ -1162,13 +1204,15 @@ class LabelPlacer
 
   void addIcon(const Label& label, const Box2& iconbox)
   {
-    itsPlaced.push_back(iconbox);
+    if (!label.iconIgnorePlacement)
+      itsPlaced.push_back(iconbox);
     itsScene.elements.push_back(icon_element(label));
   }
 
   // Place the text at the anchor if there is room
-  bool placeText(const Label& label, const std::string& anchor, const std::optional<Box2>& iconbox)
+  bool placeText(const Label& label, std::size_t index, const std::optional<Box2>& iconbox)
   {
+    const auto& anchor = label.anchors[index];
     std::size_t maxchars = 0;
     for (const auto& line : label.lines)
       maxchars = std::max(maxchars, utf8_length(line));
@@ -1177,7 +1221,7 @@ class LabelPlacer
     const double height = label.lines.size() * lineheight;
 
     auto [h, v] = anchor_position(anchor);
-    auto [ox, oy] = anchor_offset(label, anchor, h, v);
+    auto [ox, oy] = anchor_offset(label, index, anchor, h, v);
 
     const double left = label.x + ox - h * width;
     const double top = label.y + oy - v * height;
@@ -1185,10 +1229,11 @@ class LabelPlacer
                    top - label.padding,
                    left + width + label.padding,
                    top + height + label.padding};
-    if (!isFree(box))
+    if (!label.textAllowOverlap && !isFree(box))
       return false;
 
-    itsPlaced.push_back(box);
+    if (!label.textIgnorePlacement)
+      itsPlaced.push_back(box);
     if (iconbox)
       addIcon(label, *iconbox);
 
@@ -1530,7 +1575,7 @@ void render_fill(const StyleLayer& layer,
     {
       if (feature.type != Mvt::GeomType::Polygon)
         continue;
-      const Context ctx{zoom, mvtlayer, &feature};
+      const Context ctx{zoom, mvtlayer, &feature, work.z, work.x, work.y};
       if (layer.filter && !layer.filter->evaluate(ctx).truthy())
         continue;
       SvgAttributes attrs;
@@ -1624,7 +1669,7 @@ void render_line(const StyleLayer& layer,
     {
       if (feature.type != Mvt::GeomType::LineString && feature.type != Mvt::GeomType::Polygon)
         continue;
-      const Context ctx{zoom, mvtlayer, &feature};
+      const Context ctx{zoom, mvtlayer, &feature, work.z, work.x, work.y};
       if (layer.filter && !layer.filter->evaluate(ctx).truthy())
         continue;
       auto attrs = props.attributes(ctx);
@@ -1637,12 +1682,85 @@ void render_line(const StyleLayer& layer,
 
 // ----------------------------------------------------------------------
 /*!
+ * \brief Circles at point features
+ *
+ * Circles are drawn in the order of the style layers and do not take part in
+ * label placement, like in MapLibre.
+ */
+// ----------------------------------------------------------------------
+
+void render_circle(const StyleLayer& layer,
+                   const std::vector<TileWork>& works,
+                   double zoom,
+                   const PathBuilder& builder,
+                   Scene& scene)
+{
+  const Context zctx{zoom, nullptr, nullptr};
+  Property radius(layer.paintProperty("circle-radius"), zctx, Value(5.0));
+  Property color(layer.paintProperty("circle-color"), zctx, Value(std::string("#000000")));
+  Property opacity(layer.paintProperty("circle-opacity"), zctx, Value(1.0));
+  Property strokeWidth(layer.paintProperty("circle-stroke-width"), zctx, Value(0.0));
+  Property strokeColor(
+      layer.paintProperty("circle-stroke-color"), zctx, Value(std::string("#000000")));
+  Property strokeOpacity(layer.paintProperty("circle-stroke-opacity"), zctx, Value(1.0));
+
+  const double w = static_cast<double>(scene.width);
+  const double h = static_cast<double>(scene.height);
+
+  for (const auto& work : works)
+  {
+    const auto* mvtlayer = work.tile->layer(layer.sourceLayer);
+    if (mvtlayer == nullptr)
+      continue;
+    for (const auto& feature : mvtlayer->features)
+    {
+      if (feature.type != Mvt::GeomType::Point)
+        continue;
+      const Context ctx{zoom, mvtlayer, &feature, work.z, work.x, work.y};
+      if (layer.filter && !layer.filter->evaluate(ctx).truthy())
+        continue;
+
+      const double r = radius.number(ctx);
+      const double sw = strokeWidth.number(ctx);
+      if (r <= 0 && sw <= 0)
+        continue;
+
+      SvgAttributes attrs;
+      if (!add_color(attrs, "fill", color(ctx), opacity.number(ctx)))
+        attrs.emplace_back("fill", "none");
+      if (sw > 0 && add_color(attrs, "stroke", strokeColor(ctx), strokeOpacity.number(ctx)))
+        attrs.emplace_back("stroke-width", number(sw, 2));
+      if (attrs.size() == 1 && attrs[0].second == "none")
+        continue;
+
+      for (const auto& part : feature.parts)
+      {
+        if (!owns(work, part.front(), mvtlayer->extent))
+          continue;
+        auto p = builder.point(part.front(), work, mvtlayer->extent);
+        if (!p || p->x < -r - sw || p->y < -r - sw || p->x > w + r + sw || p->y > h + r + sw)
+          continue;
+        SceneElement e{"circle",
+                       layer.id,
+                       {{"cx", number(p->x, 1)}, {"cy", number(p->y, 1)}, {"r", number(r, 2)}},
+                       ""};
+        e.attributes.insert(e.attributes.end(), attrs.begin(), attrs.end());
+        scene.elements.push_back(std::move(e));
+      }
+    }
+  }
+}
+
+// ----------------------------------------------------------------------
+/*!
  * \brief Render the style layers, labels last on top of everything else
  */
 // ----------------------------------------------------------------------
 
+using SourceWorks = std::map<std::string, std::vector<TileWork>>;  // by style source id
+
 void render_layers(const Style& style,
-                   const std::vector<TileWork>& works,
+                   const SourceWorks& sourceWorks,
                    double zoom,
                    const MapOptions& options,
                    const Projector& projector,
@@ -1664,19 +1782,173 @@ void render_layers(const Style& style,
       continue;
 
     if (layer.type == LayerType::Background)
+    {
       render_background(layer, zoom, scene);
-    else if (layer.type == LayerType::Symbol)
+      continue;
+    }
+
+    auto it = sourceWorks.find(layer.source);
+    if (it == sourceWorks.end())
+      continue;  // the source has no data
+    const auto& works = it->second;
+
+    if (layer.type == LayerType::Symbol)
     {
       if (options.labels)
         collect_labels(layer, static_cast<int>(li), works, zoom, builder, options, labels);
     }
     else if (layer.type == LayerType::Fill)
       render_fill(layer, works, zoom, builder, scene);
+    else if (layer.type == LayerType::Circle)
+      render_circle(layer, works, zoom, builder, scene);
     else
       render_line(layer, works, zoom, builder, scene);
   }
 
   place_labels(labels, scene);
+}
+
+// Report a problem once per process
+void warn_once(const std::string& message)
+{
+  static std::mutex mutex;
+  static std::set<std::string> reported;
+  std::lock_guard<std::mutex> lock(mutex);
+  if (reported.insert(message).second)
+    std::cerr << "OSM engine: " << message << '\n';
+}
+
+// ----------------------------------------------------------------------
+/*!
+ * \brief The name and version of the tileset a source URL refers to
+ *
+ * The last path component of the URL without the extension names the
+ * tileset: https://cdn/nls-20261106.json, pmtiles://nls-20261106.pmtiles and
+ * pmtiles://{nls} give nls-20261106, nls-20261106 and nls. Versions are
+ * recognized at the end (nls-20261106) or at the start (20260923-lite),
+ * the latter has no name of its own.
+ */
+// ----------------------------------------------------------------------
+
+std::pair<std::string, std::string> source_tileset(const std::string& url)
+{
+  std::string name = url;
+  const auto scheme = name.find("://");
+  if (scheme != std::string::npos)
+    name.erase(0, scheme + 3);
+  name = name.substr(0, name.find_first_of("?#"));
+  while (!name.empty() && name.back() == '/')
+    name.pop_back();
+  const auto slash = name.rfind('/');
+  if (slash != std::string::npos)
+    name.erase(0, slash + 1);
+  if (name.find('{') != std::string::npos)
+  {
+    // A template such as {nls}: a name. Tile URL templates ({z}/{x}/{y}) name nothing.
+    if (name.size() > 2 && name.front() == '{' && name.back() == '}' &&
+        name.find('{', 1) == std::string::npos)
+      return {name.substr(1, name.size() - 2), ""};
+    return {"", ""};
+  }
+  for (const char* ext : {".json", ".pmtiles", ".mbtiles"})
+  {
+    const std::string e(ext);
+    if (name.size() > e.size() && name.compare(name.size() - e.size(), e.size(), e) == 0)
+      name.erase(name.size() - e.size());
+  }
+
+  auto [series, version] = splitVersion(name);
+  if (!version.empty())
+    return {series, version};
+
+  // A leading version: 20260923, 20260923-lite
+  std::size_t digits = 0;
+  while (digits < name.size() && std::isdigit(static_cast<unsigned char>(name[digits])))
+    ++digits;
+  if (digits >= 8 &&
+      (digits == name.size() || name[digits] == '-' || name[digits] == '_' || name[digits] == '.'))
+    return {"", name.substr(0, digits)};
+  if (digits >= 8 && digits + 1 <= name.size() &&
+      std::islower(static_cast<unsigned char>(name[digits])) &&
+      (digits + 1 == name.size() || !std::isalnum(static_cast<unsigned char>(name[digits + 1]))))
+    return {"", name.substr(0, digits + 1)};
+  return {name, ""};
+}
+
+// ----------------------------------------------------------------------
+/*!
+ * \brief The dataset of a style source
+ *
+ * In order of preference:
+ *
+ *  1. the dataset given for the source in the options
+ *  2. the dataset of the request if the style has only one source, as
+ *     single source styles can be used with any dataset of their schema
+ *  3. for a source with a URL, the dataset named by the URL, pinned to the
+ *     version in the URL if that version is available; if the URL names no
+ *     dataset available (20260923-earth-z9), the dataset named like the
+ *     source, likewise pinned
+ *  4. the dataset of the request
+ *  5. the dataset named like the source
+ */
+// ----------------------------------------------------------------------
+
+std::string source_dataset(const Style& style,
+                           const std::string& sourceId,
+                           const MapOptions& options,
+                           const TileStore& tiles)
+{
+  auto opt = options.sources.find(sourceId);
+  if (opt != options.sources.end())
+    return opt->second;
+
+  const auto& sources = style.sources();
+  if (sources.size() <= 1 && !options.dataset.empty())
+    return options.dataset;
+
+  auto pinned = [&](const std::string& name, const std::string& version) -> std::string
+  {
+    if (version.empty())
+      return name;
+    const auto exact = pinnedName(name, version);
+    if (tiles.info(exact))
+      return exact;
+    warn_once(
+        fmt::format("style '{}' source '{}' wants version {} of dataset '{}', which is not "
+                    "available: using the newest version",
+                    style.name(),
+                    sourceId,
+                    version,
+                    name));
+    return name;
+  };
+
+  auto it = sources.find(sourceId);
+  if (it != sources.end() && !it->second.url.empty())
+  {
+    const auto [name, version] = source_tileset(it->second.url);
+    if (!name.empty() && tiles.info(name))
+      return pinned(name, version);
+    if (tiles.info(sourceId))
+      return pinned(sourceId, version);
+  }
+
+  if (!options.dataset.empty())
+    return options.dataset;
+  return sourceId;
+}
+
+// Combined attribution of the datasets
+std::string combined_attribution(const std::vector<std::string>& attributions)
+{
+  std::vector<std::string> unique;
+  for (const auto& a : attributions)
+    if (!a.empty() && std::find(unique.begin(), unique.end(), a) == unique.end())
+      unique.push_back(a);
+  std::string ret;
+  for (const auto& a : unique)
+    ret += (ret.empty() ? "" : ", ") + a;
+  return ret;
 }
 
 }  // namespace
@@ -1776,15 +2048,47 @@ ScenePtr Renderer::render(const MapOptions& theOptions,
   try
   {
     auto style = itsStyles.get(theOptions.style);
-    auto info = itsTiles.info(theOptions.dataset);
-    if (!info)
-      throw Fmi::Exception(BCP, "OSM dataset is not available")
-          .addParameter("dataset", theOptions.dataset);
+
+    // The datasets of the sources of the rendered layers. A layer without a source
+    // (or of a source the style does not define) belongs to the source of that name.
+
+    std::map<std::string, std::string> datasets;  // by source id
+    for (const auto& layer : style->layers())
+    {
+      if (layer.type == LayerType::Background || datasets.count(layer.source) > 0)
+        continue;
+      if (!theOptions.include.empty() && !matches(layer.id, theOptions.include))
+        continue;
+      if (matches(layer.id, theOptions.exclude))
+        continue;
+      datasets[layer.source] = source_dataset(*style, layer.source, theOptions, itsTiles);
+    }
+
+    std::map<std::string, DatasetInfo> infos;  // by source id
+    std::vector<std::string> attributions;
+    for (const auto& [source, dataset] : datasets)
+    {
+      auto info = itsTiles.info(dataset);
+      if (!info)
+        throw Fmi::Exception(BCP, "OSM dataset is not available")
+            .addParameter("dataset", dataset)
+            .addParameter("source", source);
+      attributions.push_back(dataset_attribution(*info));
+      infos.emplace(source, std::move(*info));
+    }
+    if (infos.empty() && !theOptions.dataset.empty())
+    {
+      auto info = itsTiles.info(theOptions.dataset);
+      if (!info)
+        throw Fmi::Exception(BCP, "OSM dataset is not available")
+            .addParameter("dataset", theOptions.dataset);
+      attributions.push_back(dataset_attribution(*info));
+    }
 
     auto scene = std::make_shared<Scene>();
     scene->width = theBox.width();
     scene->height = theBox.height();
-    scene->attribution = dataset_attribution(*info);
+    scene->attribution = combined_attribution(attributions);
 
     if (scene->width < 1 || scene->height < 1)
       return scene;
@@ -1796,18 +2100,37 @@ ScenePtr Renderer::render(const MapOptions& theOptions,
       return scene;
     scene->zoom = *zoom;
 
-    // 2. Tiles covering the image
+    // 2. Tiles covering the image, at most maxTiles
 
-    int tilez = std::clamp(static_cast<int>(std::floor(*zoom)), 0, static_cast<int>(info->maxzoom));
+    int maxzoom = 0;
+    for (const auto& item : infos)
+      maxzoom = std::max<int>(maxzoom, item.second.maxzoom);
+    int tilez = std::clamp(static_cast<int>(std::floor(*zoom)), 0, maxzoom);
     const auto [lon, lat] = sample_image(theCRS, theBox, theOptions.margin);
     const auto wanted = cover_tiles(lon, lat, theOptions.maxTiles, tilez);
     scene->tileZoom = tilez;
 
-    // 3. Group the tiles by the most detailed data available
+    // 3. For each source group the tiles by the most detailed data available. Tiles
+    //    above the maximum zoom of the source are cut from its tiles at that zoom.
 
-    const auto works = collect_tiles(
-        *this, itsTiles, theOptions.dataset, *info, wanted, tilez, style->sourceLayers());
-    scene->tiles = works.size();
+    SourceWorks works;
+    for (const auto& [source, info] : infos)
+    {
+      int z = std::min<int>(tilez, info.maxzoom);
+      auto it = style->sources().find(source);
+      if (it != style->sources().end())
+      {
+        if (tilez < it->second.minzoom)
+          continue;
+        z = std::min(z, it->second.maxzoom);
+      }
+      std::set<TileXY> tiles;
+      for (const auto& [x, y] : wanted)
+        tiles.emplace(x >> (tilez - z), y >> (tilez - z));
+      works[source] = collect_tiles(
+          *this, itsTiles, datasets.at(source), info, tiles, z, style->sourceLayers(source));
+      scene->tiles += works[source].size();
+    }
 
     // 4. Render the layers, 5. labels on top
 

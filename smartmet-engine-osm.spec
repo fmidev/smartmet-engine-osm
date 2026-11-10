@@ -3,7 +3,7 @@
 %define SPECNAME smartmet-engine-%{DIRNAME}
 Summary: SmartMet OSM engine
 Name: %{SPECNAME}
-Version: 26.12.4
+Version: 26.12.5
 Release: 1%{?dist}.fmi
 License: MIT
 Group: SmartMet/Engines
@@ -58,6 +58,8 @@ Requires: libpqxx
 %endif
 Requires: %{smartmet_boost}-thread
 Requires: smartmet-library-spine >= 26.12.3
+# MapOptions changed (sources): older WMS plugins pass a smaller structure
+Conflicts: smartmet-plugin-wms < 26.12.5-1
 Requires: smartmet-library-macgyver >= 26.12.3
 Requires: smartmet-library-gis >= 26.12.3
 Requires: %{smartmet_fmt}
@@ -123,6 +125,26 @@ rm -rf $RPM_BUILD_ROOT
 %{_includedir}/smartmet/engines/%{DIRNAME}/*.h
 
 %changelog
+* Sat Dec 5 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.12.5-1.fmi
+- Styles may combine several datasets: each style source is mapped to a dataset, by
+  MapOptions::sources, the name in the source URL or the source id, so the www.fmi.fi
+  styles of fmidev/fmi-protomaps (Protomaps + NLS tiles) render unchanged
+- Every version of a dated file is also the dataset name@version, and a version in a
+  source URL (nls-20261106.json) pins the data of that date
+- Same-day versions with a letter suffix (nls-20261105b) are newer than the plain date
+  instead of being combined with it
+- Source maxzoom/minzoom honoured: tiles above maxzoom are overzoomed
+- Circle layers, the within expression, get/has with computed property names,
+  text/icon-allow-overlap, text/icon-ignore-placement and text-variable-anchor-offset
+- New styles meteo-light-nls, meteo-dark-nls, meteo-white-nls: Finland from the NLS
+  tiles of fmidev/fmi-nls-tiles (roads at every scale, maakunta boundaries, NLS names)
+- Protomaps data fixes in the protomaps-* and meteo-* styles: region boundaries from
+  zoom 6 (Natural Earth's are outdated), disputed country borders dotted in a layer
+  of their own, small towns near Finland need 50 000 inhabitants below zoom 7, Finnish
+  city districts before their parts, meteo roads from the first zoom the data has them
+- meteo-white had null landcover colours; the generated styles are now validated
+- ABI change: MapOptions has a new member, the WMS plugin must be rebuilt
+
 * Fri Dec 04 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.12.4-1.fmi
 - Added a schema of the configuration settings, installed as /usr/share/smartmet/config-schema/engines.osm.json
 

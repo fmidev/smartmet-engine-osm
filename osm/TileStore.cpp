@@ -110,18 +110,9 @@ FileInfo file_info(const PMTilesReader& reader, const FileSignature& sig)
   return info;
 }
 
-// Split a file name stem into a series name and a version: planet-20261017
-// is version 20261017 of the series planet. The version is a suffix of at
-// least 8 digits after a '-', '_' or '.'. Names without one have no version.
 std::pair<std::string, std::string> split_version(const std::string& stem)
 {
-  const auto pos = stem.find_last_not_of("0123456789");
-  if (pos == std::string::npos || pos == 0 || stem.size() - pos - 1 < 8)
-    return {stem, ""};
-  const char sep = stem[pos];
-  if (sep != '-' && sep != '_' && sep != '.')
-    return {stem, ""};
-  return {stem.substr(0, pos), stem.substr(pos + 1)};
+  return splitVersion(stem);
 }
 
 // Order files so that the newest version of each series comes first
@@ -135,9 +126,7 @@ void sort_by_version(std::vector<std::filesystem::path>& files)
                      const auto vb = split_version(b.stem().string());
                      if (a.parent_path() != b.parent_path() || va.first != vb.first)
                        return a < b;
-                     if (va.second.size() != vb.second.size())
-                       return va.second.size() > vb.second.size();
-                     return va.second > vb.second;
+                     return versionLess(vb.second, va.second);
                    });
 }
 
@@ -162,6 +151,55 @@ bool more_detailed(const FileInfo& fa, const FileInfo& fb)
 }
 
 }  // namespace
+
+// ----------------------------------------------------------------------
+/*!
+ * \brief Split a file name stem into a series name and a version
+ *
+ * planet-20261017 is version 20261017 of the series planet. The version is
+ * a suffix of at least 8 digits after a '-', '_' or '.', optionally followed
+ * by one lower case letter for further releases of the same day
+ * (nls-20261105b). Names without one have no version.
+ */
+// ----------------------------------------------------------------------
+
+std::pair<std::string, std::string> splitVersion(const std::string& theStem)
+{
+  std::size_t end = theStem.size();
+  if (end > 0 && theStem[end - 1] >= 'a' && theStem[end - 1] <= 'z')
+    --end;
+  const auto pos = theStem.find_last_not_of("0123456789", end == 0 ? 0 : end - 1);
+  if (pos == std::string::npos || pos == 0 || end - pos - 1 < 8)
+    return {theStem, ""};
+  const char sep = theStem[pos];
+  if (sep != '-' && sep != '_' && sep != '.')
+    return {theStem, ""};
+  return {theStem.substr(0, pos), theStem.substr(pos + 1)};
+}
+
+// ----------------------------------------------------------------------
+/*!
+ * \brief Order of versions: by the number, then by the letter suffix
+ *
+ * An empty version (no version) is older than any version.
+ */
+// ----------------------------------------------------------------------
+
+bool versionLess(const std::string& theA, const std::string& theB)
+{
+  auto digits = [](const std::string& v)
+  {
+    std::size_t n = v.size();
+    if (n > 0 && !std::isdigit(static_cast<unsigned char>(v.back())))
+      --n;
+    return n;
+  };
+  const auto na = digits(theA);
+  const auto nb = digits(theB);
+  if (na != nb)
+    return na < nb;
+  return theA < theB;  // same number of digits: lexical order, "x" < "xa" < "xb"
+}
 
 // ----------------------------------------------------------------------
 
@@ -283,6 +321,8 @@ void TileStore::rescan()
     for (const auto& ds : *datasets)
     {
       const auto& info = ds.second.info;
+      if (isPinned(info.name))
+        continue;
       std::cout << fmt::format("OSM engine: dataset '{}' has {} source{}, zoom levels {}-{}\n",
                                info.name,
                                info.files.size(),
@@ -356,28 +396,58 @@ void TileStore::scanFiles(Sources& theSources)
 
   std::map<std::string, OpenFile> openfiles;  // the files in use after this scan
 
+  // The source of a usable file, null if the file cannot be used (yet)
+  auto use = [&](const std::filesystem::path& path) -> std::optional<SourceList::value_type>
+  {
+    auto sig = signature(path);
+    if (!sig || now_ns - sig->mtime_ns < min_age_ns)
+      return {};
+    const auto sigstr = sig->str(path);
+    auto reader = openReader(path, sigstr);
+    if (!reader)
+      return {};
+    openfiles[path.string()] = OpenFile{sigstr, reader};
+    return SourceList::value_type{reader, file_info(*reader, *sig)};
+  };
+
   for (auto& [name, files] : candidateFiles())
   {
     sort_by_version(files);
     std::set<std::string> done;  // series with a file in use
+    std::map<std::string, std::vector<std::filesystem::path>> versions;  // files by version
+    std::vector<std::filesystem::path> unversioned;
 
     for (const auto& path : files)
     {
+      const auto version = split_version(path.stem().string()).second;
+      if (version.empty())
+        unversioned.push_back(path);
+      else
+        versions[version].push_back(path);
+
       if (done.count(series(path)) > 0)
         continue;  // an older version
+      if (auto source = use(path))
+      {
+        done.insert(series(path));
+        theSources[name].push_back(std::move(*source));
+      }
+    }
 
-      auto sig = signature(path);
-      if (!sig || now_ns - sig->mtime_ns < min_age_ns)
+    // Pinned versions name@version for styles referring to a specific version: the
+    // files of that version and the files without a version
+    for (const auto& [version, vfiles] : versions)
+    {
+      SourceList pinned;
+      for (const auto& path : vfiles)
+        if (auto source = use(path))
+          pinned.push_back(std::move(*source));
+      if (pinned.empty())
         continue;
-
-      const auto sigstr = sig->str(path);
-      auto reader = openReader(path, sigstr);
-      if (!reader)
-        continue;
-
-      done.insert(series(path));
-      openfiles[path.string()] = OpenFile{sigstr, reader};
-      theSources[name].emplace_back(reader, file_info(*reader, *sig));
+      for (const auto& path : unversioned)
+        if (auto source = use(path))
+          pinned.push_back(std::move(*source));
+      theSources[pinnedName(name, version)] = std::move(pinned);
     }
   }
 
@@ -492,8 +562,22 @@ std::vector<std::string> TileStore::datasets() const
 {
   std::vector<std::string> names;
   for (const auto& ds : *snapshot())
-    names.push_back(ds.first);
+    if (!isPinned(ds.first))
+      names.push_back(ds.first);
   return names;
+}
+
+// ----------------------------------------------------------------------
+
+std::vector<std::string> TileStore::versions(const std::string& theDataset) const
+{
+  std::vector<std::string> ret;
+  const auto prefix = theDataset + '@';
+  for (const auto& ds : *snapshot())
+    if (ds.first.compare(0, prefix.size(), prefix) == 0)
+      ret.push_back(ds.first.substr(prefix.size()));
+  std::sort(ret.begin(), ret.end(), versionLess);
+  return ret;
 }
 
 // ----------------------------------------------------------------------
