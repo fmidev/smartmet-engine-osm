@@ -3,7 +3,7 @@
 %define SPECNAME smartmet-engine-%{DIRNAME}
 Summary: SmartMet OSM engine
 Name: %{SPECNAME}
-Version: 26.12.5
+Version: 26.12.6
 Release: 1%{?dist}.fmi
 License: MIT
 Group: SmartMet/Engines
@@ -59,7 +59,7 @@ Requires: libpqxx
 Requires: %{smartmet_boost}-thread
 Requires: smartmet-library-spine >= 26.12.3
 # MapOptions changed (sources): older WMS plugins pass a smaller structure
-Conflicts: smartmet-plugin-wms < 26.12.5-1
+Conflicts: smartmet-plugin-wms < 26.12.6-1
 Requires: smartmet-library-macgyver >= 26.12.3
 Requires: smartmet-library-gis >= 26.12.3
 Requires: %{smartmet_fmt}
@@ -125,7 +125,7 @@ rm -rf $RPM_BUILD_ROOT
 %{_includedir}/smartmet/engines/%{DIRNAME}/*.h
 
 %changelog
-* Sat Dec 5 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.12.5-1.fmi
+* Sun Dec 6 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.12.6-1.fmi
 - Styles may combine several datasets: each style source is mapped to a dataset, by
   MapOptions::sources, the name in the source URL or the source id, so the www.fmi.fi
   styles of fmidev/fmi-protomaps (Protomaps + NLS tiles) render unchanged
@@ -143,6 +143,8 @@ rm -rf $RPM_BUILD_ROOT
   of their own, small towns near Finland need 50 000 inhabitants below zoom 7, Finnish
   city districts before their parts, meteo roads from the first zoom the data has them
 - meteo-white had null landcover colours; the generated styles are now validated
+- smartmet-osm-update -m fmi installs the NLS tiles of Finland (and other archives) from
+  the public fmi-protomaps bucket, SHA-256 verified, old versions kept for pinned styles
 - ABI change: MapOptions has a new member, the WMS plugin must be rebuilt
 
 * Fri Dec 04 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.12.4-1.fmi

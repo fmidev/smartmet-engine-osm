@@ -24,6 +24,22 @@
 #            resolution, so the region is served in detail and the rest of
 #            the world up to zoom 8 (and overzoomed beyond that).
 #
+#   fmi      An archive published by FMI in the fmi-protomaps bucket
+#            (https://github.com/fmidev/fmi-protomaps), by default the NLS
+#            (Maanmittauslaitos) tiles of Finland built by
+#            https://github.com/fmidev/fmi-nls-tiles, which the meteo-*-nls
+#            styles need:
+#
+#              smartmet-osm-update -m fmi                  # nls/nls-20261106.pmtiles
+#              smartmet-osm-update -m fmi -n lite          # protomaps/lite-20260923.pmtiles
+#
+#            The name selects the series of the bucket: nls-<version>.pmtiles,
+#            <version>-<name>.pmtiles (lite, earth-z9) or <version>.pmtiles for
+#            the name planet. The files are always installed with the version in
+#            the name (-V), and older versions are kept unless -k is given, so
+#            that styles naming a version (nls-20261106.json) find it. The
+#            bucket manifest gives the SHA-256 checksums of the NLS archives.
+#
 # Run daily or weekly from cron or a systemd timer. Builds are published daily,
 # the OSM data changes slowly, so weekly updates are usually enough.
 #
@@ -35,23 +51,25 @@
 # switched to the new one (at its next rescan).
 #
 # The data is OpenStreetMap data under the ODbL: maps made from it must show
-# "© OpenStreetMap contributors". The data is never packaged with SmartMet.
+# "© OpenStreetMap contributors". The NLS data is under CC BY 4.0: maps must
+# show "© Maanmittauslaitos". The data is never packaged with SmartMet.
 
 set -euo pipefail
 
 DATADIR=/smartmet/data/osm
-DATASET=protomaps
+DATASET=""
 MODE=planet
-NAME=planet
+NAME=""
 MAXZOOM=""
 BBOX=""
 BUILD=latest
 KEEP_DOWNLOADS=0
 PMTILES=pmtiles
 VERSIONED=0
-KEEP_DAYS=2
+KEEP_DAYS=""
 INDEX_URL=https://build-metadata.protomaps.dev/builds.json
 BUILD_URL=https://build.protomaps.com
+FMI_URL=https://fmi-protomaps.s3.eu-north-1.amazonaws.com
 
 usage()
 {
@@ -59,28 +77,31 @@ usage()
 Usage: $(basename "$0") [options]
 
   -d DIR      data directory of the OSM engine (default $DATADIR)
-  -s NAME     dataset (subdirectory) name (default $DATASET)
-  -m MODE     planet or extract (default $MODE)
-  -n NAME     file name without .pmtiles (default $NAME)
+  -s NAME     dataset (subdirectory) name (default protomaps, nls for -m fmi -n nls)
+  -m MODE     planet, extract or fmi (default $MODE)
+  -n NAME     file name without .pmtiles (default planet, nls for -m fmi);
+              with -m fmi the series in the bucket
+  -u URL      bucket of -m fmi (default $FMI_URL)
   -z ZOOM     maximum zoom level for extracts
   -b BBOX     area for extracts: west,south,east,north
-  -B BUILD    build to use, for example 20261017 (default latest)
+  -B BUILD    build to use, for example 20261017 or 20261105b (default latest)
   -p PATH     pmtiles tool (default $PMTILES)
   -V          versioned file names NAME-BUILD.pmtiles, for data shared over NFS
   -k DAYS     with -V, delete older versions this many days after installing
-              a new one (default $KEEP_DAYS)
+              a new one (default 2, with -m fmi the old versions are kept)
   -f          download even if the build is already installed
   -h          this help
 EOF
 }
 
 FORCE=0
-while getopts "d:s:m:n:z:b:B:p:Vk:fh" opt; do
+while getopts "d:s:m:n:u:z:b:B:p:Vk:fh" opt; do
     case $opt in
         d) DATADIR=$OPTARG ;;
         s) DATASET=$OPTARG ;;
         m) MODE=$OPTARG ;;
         n) NAME=$OPTARG ;;
+        u) FMI_URL=$OPTARG ;;
         z) MAXZOOM=$OPTARG ;;
         b) BBOX=$OPTARG ;;
         B) BUILD=$OPTARG ;;
@@ -97,12 +118,28 @@ log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
 
 case $MODE in
-    planet|extract) ;;
+    planet|extract)
+        NAME=${NAME:-planet}
+        DATASET=${DATASET:-protomaps}
+        KEEP_DAYS=${KEEP_DAYS:-2}
+        ;;
+    fmi)
+        NAME=${NAME:-nls}
+        if [ -z "$DATASET" ]; then
+            [ "$NAME" = nls ] && DATASET=nls || DATASET=protomaps
+        fi
+        VERSIONED=1
+        ;;
     *) die "Unknown mode '$MODE'" ;;
 esac
 
+case $NAME in
+    ''|*[!A-Za-z0-9_-]*) die "Invalid name '$NAME'" ;;
+esac
+
 case $KEEP_DAYS in
-    ''|*[!0-9]*) die "-k needs a number of days" ;;
+    '') [ "$MODE" = fmi ] || die "-k needs a number of days" ;;
+    *[!0-9]*) die "-k needs a number of days" ;;
 esac
 
 TARGETDIR=$DATADIR/$DATASET
@@ -113,7 +150,7 @@ mkdir -p "$TARGETDIR" "$INCOMING"
 # Delete the older versions once the newest one has been installed for the grace period
 cleanup()
 {
-    [ $VERSIONED -eq 1 ] && [ -f "$STAMP" ] || return 0
+    [ $VERSIONED -eq 1 ] && [ -n "$KEEP_DAYS" ] && [ -f "$STAMP" ] || return 0
     [ -n "$(find "$STAMP" -mmin +$((KEEP_DAYS * 1440)))" ] || return 0
     local current
     current=$(cat "$STAMP.file" 2>/dev/null) || return 0
@@ -128,6 +165,60 @@ cleanup()
 exec 9>"$INCOMING/.lock"
 flock -n 9 || die "Another update is running"
 
+# The newest (or the requested) version of a series in the FMI bucket from its
+# manifest: KEY SIZE MD5 SHA256 VERSION. The size and the MD5 sum come from the
+# object itself (the ETag of an object uploaded in one part is its MD5 sum).
+resolve_fmi()
+{
+    local manifest key='' sha256 version size etag md5 headers
+    manifest=$(curl -fsS --retry 5 "$FMI_URL/.fmi-protomaps/state.json") ||
+        die "Failed to read the manifest of $FMI_URL"
+    read -r key sha256 version < <(python3 -I -c '
+import json, re, sys
+entries, name, wanted = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
+v = r"(\d{8,}[a-z]?)"
+pattern = {"planet": v}.get(name, re.escape(name) + "-" + v + "|" + v + "-" + re.escape(name))
+found = []
+for e in entries:
+    m = re.fullmatch("(?:" + pattern + r")\.pmtiles", e.get("dest", ""))
+    if m:
+        version = next(g for g in m.groups() if g)
+        digits = len(version.rstrip("abcdefghijklmnopqrstuvwxyz"))
+        found.append((digits, version, e))
+if wanted != "latest":
+    found = [f for f in found if f[1] == wanted]
+if not found:
+    sys.exit(0)
+_, version, e = max(found, key=lambda f: (f[0], f[1]))
+print(e["dest"], e.get("sha256", "-"), version)
+' "$manifest" "$NAME" "$BUILD")
+    # Versions dropped from the manifest stay in the bucket: try the name directly
+    if [ -z "$key" ] && [ "$BUILD" != latest ]; then
+        local candidates=("$NAME-$BUILD.pmtiles" "$BUILD-$NAME.pmtiles")
+        [ "$NAME" = planet ] && candidates=("$BUILD.pmtiles")
+        for c in "${candidates[@]}"; do
+            if curl -fsSI --retry 3 "$FMI_URL/$c" > /dev/null 2>&1; then
+                key=$c sha256=- version=$BUILD
+                break
+            fi
+        done
+    fi
+    [ -n "$key" ] || die "No archive of the series $NAME ($BUILD) in $FMI_URL"
+    headers=$(curl -fsSI --retry 5 "$FMI_URL/$key" | tr -d '\r') || die "Cannot access $FMI_URL/$key"
+    size=$(echo "$headers" | awk 'tolower($1) == "content-length:" { print $2 }')
+    etag=$(echo "$headers" | awk 'tolower($1) == "etag:" { gsub(/"/, "", $2); print $2 }')
+    md5=-
+    [[ $etag =~ ^[0-9a-f]{32}$ ]] && md5=$etag
+    [ -n "$size" ] || die "No size for $FMI_URL/$key"
+    echo "$key $size $md5 $sha256 $version"
+}
+
+if [ "$MODE" = fmi ]; then
+    FOUND=$(resolve_fmi) || exit 1
+    read -r KEY SIZE MD5 SHA256 BUILDVERSION <<< "$FOUND"
+    URL=$FMI_URL/$KEY
+    VERSION=fmi
+else
 # Find the build and its checksum from the build index. Only builds of the
 # current major schema version are used, since the styles depend on it.
 INDEX=$(curl -fsS --retry 5 "$INDEX_URL") || die "Failed to read $INDEX_URL"
@@ -147,11 +238,22 @@ print(b["key"], b["size"], md5, b.get("version", "-"))
 ' "$INDEX" "$BUILD") || die "Build $BUILD not found"
 
 URL=$BUILD_URL/$KEY
+SHA256=-
+BUILDVERSION=${KEY%.pmtiles}
+fi
+
 SIGNATURE="$KEY $MODE $MAXZOOM $BBOX"
 if [ $VERSIONED -eq 1 ]; then
-    TARGET=$TARGETDIR/$NAME-${KEY%.pmtiles}.pmtiles
+    TARGET=$TARGETDIR/$NAME-$BUILDVERSION.pmtiles
 else
     TARGET=$TARGETDIR/$NAME.pmtiles
+fi
+
+# The archives of the FMI bucket never change once published
+if [ $FORCE -eq 0 ] && [ "$MODE" = fmi ] && [ -f "$TARGET" ]; then
+    log "$TARGET is already installed"
+    cleanup
+    exit 0
 fi
 
 if [ $FORCE -eq 0 ] && [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$SIGNATURE" ] && [ -f "$TARGET" ]; then
@@ -160,12 +262,16 @@ if [ $FORCE -eq 0 ] && [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$SIGNATURE" ] &
     exit 0
 fi
 
-log "Updating $TARGET from $URL (schema $VERSION)"
+if [ "$MODE" = fmi ]; then
+    log "Updating $TARGET from $URL"
+else
+    log "Updating $TARGET from $URL (schema $VERSION)"
+fi
 # The build is part of the name so that a resumed download never mixes builds
-TMP=$INCOMING/$NAME-${KEY%.pmtiles}-${MODE}.pmtiles.part
+TMP=$INCOMING/$NAME-$BUILDVERSION-${MODE}.pmtiles.part
 rm -f $(ls "$INCOMING"/"$NAME"-*.part 2>/dev/null | grep -v "^$TMP\$" || true)
 
-if [ "$MODE" = planet ]; then
+if [ "$MODE" = planet ] || [ "$MODE" = fmi ]; then
     # Resumable download, retried on broken connections
     for attempt in $(seq 1 50); do
         have=$(stat -c %s "$TMP" 2>/dev/null || echo 0)
@@ -173,10 +279,19 @@ if [ "$MODE" = planet ]; then
         curl -fsS --http1.1 -L -C - --retry 10 --retry-delay 10 -o "$TMP" "$URL" || true
     done
     [ "$(stat -c %s "$TMP")" -eq "$SIZE" ] || die "Download is incomplete"
-    if [ "$MD5" != "-" ]; then
+    if [ "$SHA256" != "-" ]; then
+        log "Verifying the SHA-256 checksum"
+        sum=$(sha256sum "$TMP" | cut -d' ' -f1)
+        [ "$sum" = "$SHA256" ] || { rm -f "$TMP"; die "Checksum mismatch, download removed"; }
+    elif [ "$MD5" != "-" ]; then
         log "Verifying the checksum"
         sum=$(md5sum "$TMP" | cut -d' ' -f1)
         [ "$sum" = "$MD5" ] || { rm -f "$TMP"; die "Checksum mismatch, download removed"; }
+    fi
+    # Without the pmtiles tool at least check that this is a PMTiles v3 archive
+    if [ "$(head -c 8 "$TMP" | od -An -c | tr -d ' ')" != 'PMTiles003' ]; then
+        rm -f "$TMP"
+        die "$URL is not a PMTiles version 3 archive"
     fi
 else
     command -v "$PMTILES" > /dev/null || die "The pmtiles tool is needed for extracts"
@@ -195,6 +310,10 @@ fi
 # directory for the rename to be atomic. Never overwrite a file in place:
 # the engine may have it memory mapped.
 mv -f "$TMP" "$TARGET"
-echo "$SIGNATURE" > "$STAMP"
-echo "$TARGET" > "$STAMP.file"
+# An older version installed on request does not become the current one, whose
+# older versions the cleanup deletes
+if [ "$MODE" != fmi ] || [ "$BUILD" = latest ]; then
+    echo "$SIGNATURE" > "$STAMP"
+    echo "$TARGET" > "$STAMP.file"
+fi
 log "Installed $KEY as $TARGET"

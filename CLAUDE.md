@@ -42,6 +42,7 @@ PostgreSQL tests run only with `OSM_TEST_DB="<libpq connection string>"` (schema
 
 ## Gotchas
 
+- `tools/smartmet-osm-update -m fmi [-n nls|lite|earth-z9|planet]` installs the archives of the public fmi-protomaps bucket (manifest `.fmi-protomaps/state.json`), always versioned, old versions kept unless -k.
 - Files must be replaced by rename, never overwritten (mmap → SIGBUS). On NFS use the default `file_access = auto` (pread); `mmap` there crashes when the server replaces a file.
 - libpqxx differs between RHEL 8 (7.7), 9 (7.9) and 10 (7.10): `exec_params` is deprecated from 7.9, the loader has a wrapper. Public headers must not include pqxx (the WMS plugin includes them).
 - Changing the order of virtual functions in `Engine` is an ABI break for the WMS plugin.

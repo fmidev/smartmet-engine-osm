@@ -208,6 +208,44 @@ or a systemd timer, for example
 17 3 * * 1  smartmet  smartmet-osm-update -d /smartmet/data/osm >> /var/log/smartmet/osm-update.log 2>&1
 ```
 
+### The NLS tiles of Finland and the FMI archives
+
+The NLS (Maanmittauslaitos) tiles of Finland needed by the `meteo-*-nls` styles and the
+www.fmi.fi styles are built by [fmi-nls-tiles](https://github.com/fmidev/fmi-nls-tiles)
+and published by [fmi-protomaps](https://github.com/fmidev/fmi-protomaps) in the
+`fmi-protomaps` bucket, whose manifest `.fmi-protomaps/state.json` lists the published
+archives (with SHA-256 sums for the NLS ones). The fmi mode installs the newest version
+of a series:
+
+```bash
+smartmet-osm-update -d /smartmet/data/osm -m fmi            # nls/nls-20261106.pmtiles, 3 MB
+smartmet-osm-update -d /smartmet/data/osm -m fmi -B 20261009  # a given version
+smartmet-osm-update -d /smartmet/data/osm -m fmi -n lite    # protomaps/lite-20260923.pmtiles
+```
+
+`-n` selects the series: `nls` (dataset `nls`), or a Protomaps derivative of the bucket
+(`lite` = world to zoom 8 with the layers earth, water, roads, places and boundaries,
+171 MB; `earth-z9`; `planet` = the full build), installed into the dataset `protomaps`.
+The files keep the version in their name, so styles naming a version
+(`nls-20261106.json`) find their data as `nls@20261106`, and the older versions are kept
+unless `-k DAYS` is given; the NLS files are small. A version which is already installed
+is never downloaded again, and a version no longer in the manifest is still found in the
+bucket by its name. `-u` points to another copy of the bucket, for example an internal
+mirror, should the public read access of the bucket be removed (the fmi-protomaps
+infrastructure notes plan to serve the data through CloudFront only). The NLS archives
+are also release assets of fmi-nls-tiles, but that repository is private.
+
+NLS publishes the data under CC BY 4.0: maps must show "© Maanmittauslaitos". The
+attribution of a scene from the `-nls` styles includes it automatically.
+
+A daily run is enough for the NLS tiles, which are released by hand:
+
+```
+# /etc/cron.d/smartmet-osm-update
+17 3 * * 1  smartmet  smartmet-osm-update -d /smartmet/data/osm >> /var/log/smartmet/osm-update.log 2>&1
+27 3 * * *  smartmet  smartmet-osm-update -d /smartmet/data/osm -m fmi >> /var/log/smartmet/osm-update.log 2>&1
+```
+
 The engine rescans the directories every `rescan_interval` seconds and switches to new
 files; requests in progress finish with the old ones. A download of the planet takes about
 an hour at 40 MB/s, extracts of the world to zoom 8 and of the Nordic countries a few
@@ -375,7 +413,8 @@ The `meteo-*-nls` styles (`meteo-light-nls`, `meteo-dark-nls`, `meteo-white-nls`
 meteo styles with Finland from the NLS tiles of
 [fmi-nls-tiles](https://github.com/fmidev/fmi-nls-tiles) (© Maanmittauslaitos, CC BY 4.0,
 which the maps must credit). They need a second dataset `nls`, for example
-`/smartmet/data/osm/nls/nls-20261106.pmtiles` from a release of that repository.
+`/smartmet/data/osm/nls/nls-20261106.pmtiles` installed with `smartmet-osm-update -m fmi`
+(§2).
 Inside Finland the Protomaps roads, region boundaries and place names are replaced by the
 NLS ones: main roads (valtatiet) at every zoom level, kantatiet from zoom 6 and seututiet
 from zoom 8, the current maakunta boundaries, NLS lakes, and the place names NLS shows
