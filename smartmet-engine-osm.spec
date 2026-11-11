@@ -111,6 +111,8 @@ rm -rf $RPM_BUILD_ROOT
 %{_bindir}/smartmet-osm-pgload
 %defattr(0664,root,root,0775)
 %{_datadir}/smartmet/osm/styles/*.json
+%dir %{_datadir}/smartmet/config-schema
+%{_datadir}/smartmet/config-schema/engines.osm.json
 
 %files -n %{SPECNAME}-devel
 %defattr(0664,root,root,0775)
@@ -121,6 +123,10 @@ rm -rf $RPM_BUILD_ROOT
 - Include cleanup: headers include what they use and prefer forward declarations,
   unnecessary includes removed. No functional changes, but code using these headers may
   need to add includes it used to get indirectly
+
+* Wed Nov 11 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.11.11-1.fmi
+- Added a schema of the engine's configuration settings, installed as
+  config-schema/engines.osm.json
 
 * Tue Oct 27 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.10.27-1.fmi
 - Fixed smartmet-osm-pgload build on RHEL9: exec(query, params) requires libpqxx 7.10, older versions use exec_params
