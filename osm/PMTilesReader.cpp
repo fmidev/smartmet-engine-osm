@@ -131,28 +131,20 @@ PMTilesReader::PMTilesReader(const std::filesystem::path& path,
       throw Fmi::Exception(BCP, "Cannot open PMTiles file: " + path.string());
 
     struct stat st{};
+    // Note: the file is closed by the exception handler below
     if (::fstat(itsFd, &st) != 0)
-    {
-      ::close(itsFd);
       throw Fmi::Exception(BCP, "fstat failed: " + path.string());
-    }
     itsFileSize = static_cast<std::size_t>(st.st_size);
 
     if (itsFileSize < kHeaderSize)
-    {
-      ::close(itsFd);
       throw Fmi::Exception(BCP, "PMTiles file too small: " + path.string());
-    }
 
     if (access == FileAccess::Mmap || (access == FileAccess::Auto && !on_network_fs(itsFd)))
     {
       // MAP_SHARED lets the kernel manage pages via its page cache
       void* addr = ::mmap(nullptr, itsFileSize, PROT_READ, MAP_SHARED, itsFd, 0);
       if (addr == MAP_FAILED)
-      {
-        ::close(itsFd);
         throw Fmi::Exception(BCP, "mmap failed: " + path.string());
-      }
       itsMapped = reinterpret_cast<const std::byte*>(addr);
 
       // Random access pattern, no read-ahead

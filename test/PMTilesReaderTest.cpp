@@ -23,11 +23,32 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <cerrno>
 #include <string>
+#include <sys/syscall.h>
 #include <unistd.h>
 #include <vector>
 
 using namespace SmartMet::Engine::OSM;
+
+// ---- close() calls on descriptors which are not open ----------------------
+
+// This definition replaces close() of the C library in the whole process, including the
+// engine, so that closing a descriptor twice can be detected: in a server with many threads
+// the second close may hit a descriptor which another thread has just opened.
+
+namespace
+{
+int badCloseCount = 0;
+}
+
+extern "C" int close(int fd)
+{
+  const auto ret = static_cast<int>(::syscall(SYS_close, fd));
+  if (ret != 0 && errno == EBADF)
+    ++badCloseCount;
+  return ret;
+}
 
 namespace
 {
@@ -134,6 +155,18 @@ BOOST_AUTO_TEST_CASE(valid_file_parses_and_returns_tile)
   BOOST_CHECK_EQUAL(td->size(), 4u);
   BOOST_CHECK_EQUAL(std::memcmp(td->data(), tile.data(), 4), 0);
 
+  std::filesystem::remove(path);
+}
+
+BOOST_AUTO_TEST_CASE(too_small_file_is_rejected_and_closed_once)
+{
+  BOOST_TEST_MESSAGE("PMTilesReader: a file smaller than the header is closed only once");
+
+  auto path = writeTemp(std::vector<uint8_t>(100, 0), "small");
+
+  badCloseCount = 0;
+  BOOST_CHECK_THROW(PMTilesReader reader(path), std::exception);
+  BOOST_CHECK_EQUAL(badCloseCount, 0);
   std::filesystem::remove(path);
 }
 
