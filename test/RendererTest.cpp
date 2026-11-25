@@ -169,3 +169,19 @@ BOOST_FIXTURE_TEST_CASE(precision_out_of_range, Fixture)
   options.precision = 30;
   BOOST_CHECK_EQUAL(path_data(*render(options)), "M64 64L192 64 192 192 64 192Z");
 }
+
+BOOST_FIXTURE_TEST_CASE(overzoomed_tile_after_rendering_without_source_layers, Fixture)
+{
+  // The style uses no layer of the data, so the tile is decoded without layers
+  MapOptions options;
+  options.dataset = "world";
+  options.style = "background";
+  BOOST_CHECK_EQUAL(render(options)->tiles, 1U);
+
+  // A tile below the last zoom level of the data is cut from all the layers of its ancestor
+  auto data = renderer.getVectorTile("world", 1, 0, 0);
+  BOOST_REQUIRE(data.has_value());
+  auto tile = Mvt::decode(*data);
+  BOOST_REQUIRE(tile.layer("land") != nullptr);
+  BOOST_CHECK_EQUAL(tile.layer("land")->features.size(), 1U);
+}

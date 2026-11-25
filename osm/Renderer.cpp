@@ -1428,7 +1428,9 @@ std::vector<TileWork> collect_tiles(const Renderer& renderer,
   }
   tiles.prefetch(dataset, coords);
 
-  const std::size_t layerHash = boost::hash_range(sourceLayers.begin(), sourceLayers.end());
+  // Zero is the key of a tile decoded with all its layers, which an empty set must not get
+  std::size_t layerHash = sourceLayers.size() + 1;
+  boost::hash_range(layerHash, sourceLayers.begin(), sourceLayers.end());
 
   std::vector<TileWork> works;
   for (const auto& [id, children] : groups)
