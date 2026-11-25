@@ -365,8 +365,13 @@ class PathBuilder
 {
  public:
   PathBuilder(const Projector& projector, const Rect& pixels, int precision, bool densify)
-      : itsProjector(projector), itsPixels(pixels), itsPrecision(precision), itsDensify(densify)
+      : itsProjector(projector),
+        itsPixels(pixels),
+        itsPrecision(std::clamp(precision, 0, 12)),
+        itsDensify(densify)
   {
+    // The coordinates are formatted as integers scaled by 10^precision: a negative number of
+    // decimals would divide by zero and a large one overflows the integers
   }
 
   // Add a geometry of a feature from a tile. Polygon rings are filled, lines
