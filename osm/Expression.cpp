@@ -819,6 +819,10 @@ uint32_t to_upper(uint32_t cp)
     return cp - 0x20;
   if (in_range(cp, 0x450, 0x45F))
     return cp - 0x50;
+  if (cp == 0xFF)
+    return 0x178;
+  if (cp == 0x17F)
+    return 'S';
   if (!in_range(cp, 0x100, 0x17F) || cp == 0x131 || cp == 0x138 || cp == 0x149)
     return cp;
   const bool lower = (odd_case_pairs(cp) ? (cp & 1) == 0 : (cp & 1) == 1);
@@ -832,6 +836,8 @@ uint32_t to_lower(uint32_t cp)
     return cp + 0x20;
   if (in_range(cp, 0x400, 0x40F))
     return cp + 0x50;
+  if (cp == 0x178)
+    return 0xFF;
   if (!in_range(cp, 0x100, 0x17F) || cp == 0x130 || cp == 0x138)
     return cp;
   const bool upper = (odd_case_pairs(cp) ? (cp & 1) == 1 : (cp & 1) == 0);
