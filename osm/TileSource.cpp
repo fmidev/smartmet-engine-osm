@@ -24,39 +24,60 @@ namespace
 // Source of unique source ids
 std::atomic<std::uint64_t> gSourceCounter{0};
 
+// Maximum size of decompressed data, a guard against decompression bombs
+constexpr std::size_t max_decompressed_size = 64 * 1024 * 1024;
+
+[[noreturn]] void throw_too_large(const char* theCompression)
+{
+  throw Fmi::Exception(BCP, "PMTiles decompressed data exceeds the maximum size")
+      .addParameter("Compression", theCompression)
+      .addParameter("Maximum size", std::to_string(max_decompressed_size));
+}
+
 // Decompress with zlib (gzip stream)
 std::vector<std::byte> decompressGzip(const std::byte* src, std::size_t srcLen)
 {
-  // Estimate: directories are rarely > 16 MB
-  std::vector<std::byte> dst(std::max<std::size_t>(srcLen * 4, 1024));
-  for (int attempt = 0; attempt < 4; ++attempt)
+  std::vector<std::byte> dst(
+      std::min(std::max<std::size_t>(srcLen * 4, 1024), max_decompressed_size));
+
+  z_stream zs{};
+  // inflateInit2 with 32 + MAX_WBITS → auto-detect gzip/zlib header
+  if (inflateInit2(&zs, 32 + MAX_WBITS) != Z_OK)
+    throw Fmi::Exception(BCP, "zlib inflateInit2 failed");
+
+  zs.next_in = reinterpret_cast<Bytef*>(const_cast<std::byte*>(src));
+  zs.avail_in = static_cast<uInt>(srcLen);
+
+  while (true)
   {
-    z_stream zs{};
-    // inflateInit2 with 32 + MAX_WBITS → auto-detect gzip/zlib header
-    if (inflateInit2(&zs, 32 + MAX_WBITS) != Z_OK)
-      throw Fmi::Exception(BCP, "zlib inflateInit2 failed");
+    if (zs.total_out == dst.size())
+    {
+      if (dst.size() >= max_decompressed_size)
+      {
+        inflateEnd(&zs);
+        throw_too_large("gzip");
+      }
+      dst.resize(std::min(dst.size() * 2, max_decompressed_size));  // grow and continue
+    }
 
-    zs.next_in = reinterpret_cast<Bytef*>(const_cast<std::byte*>(src));
-    zs.avail_in = static_cast<uInt>(srcLen);
-    zs.next_out = reinterpret_cast<Bytef*>(dst.data());
-    zs.avail_out = static_cast<uInt>(dst.size());
+    zs.next_out = reinterpret_cast<Bytef*>(dst.data() + zs.total_out);
+    zs.avail_out = static_cast<uInt>(dst.size() - zs.total_out);
 
-    int ret = inflate(&zs, Z_FINISH);
-    inflateEnd(&zs);
+    int ret = inflate(&zs, Z_NO_FLUSH);
 
     if (ret == Z_STREAM_END)
-    {
-      dst.resize(zs.total_out);
-      return dst;
-    }
-    if (ret == Z_BUF_ERROR || zs.avail_out == 0)
-    {
-      dst.resize(dst.size() * 4);  // grow and retry
+      break;
+    if (ret == Z_OK || (ret == Z_BUF_ERROR && zs.avail_out == 0))
       continue;
-    }
+
+    // Z_BUF_ERROR with output space left means truncated input
+    inflateEnd(&zs);
     throw Fmi::Exception(BCP, "zlib inflate failed").addParameter("zlib_ret", std::to_string(ret));
   }
-  throw Fmi::Exception(BCP, "PMTiles gzip decompress: output buffer exhausted");
+
+  dst.resize(zs.total_out);
+  inflateEnd(&zs);
+  return dst;
 }
 
 // Decompress with zstd
@@ -68,9 +89,13 @@ std::vector<std::byte> decompressZstd(const std::byte* src, std::size_t srcLen)
   if (frameSize == ZSTD_CONTENTSIZE_ERROR)
     throw Fmi::Exception(BCP, "PMTiles zstd: not a valid zstd frame");
 
-  std::size_t dstLen = (frameSize == ZSTD_CONTENTSIZE_UNKNOWN)
-                           ? std::max(srcLen * 4, std::size_t{65536})
-                           : static_cast<std::size_t>(frameSize);
+  if (frameSize != ZSTD_CONTENTSIZE_UNKNOWN && frameSize > max_decompressed_size)
+    throw_too_large("zstd");
+
+  std::size_t dstLen =
+      (frameSize == ZSTD_CONTENTSIZE_UNKNOWN)
+          ? std::min(std::max(srcLen * 4, std::size_t{65536}), max_decompressed_size)
+          : static_cast<std::size_t>(frameSize);
 
   std::vector<std::byte> dst(dstLen);
 
@@ -93,14 +118,24 @@ std::vector<std::byte> decompressZstd(const std::byte* src, std::size_t srcLen)
   ZSTD_initDStream(dstream);
   ZSTD_inBuffer in{reinterpret_cast<const void*>(src), srcLen, 0};
   std::size_t outPos = 0;
+  std::size_t ret = 1;
 
-  while (in.pos < in.size)
+  // Continue also when all input has been read if the output buffer is full and the
+  // decompressor may still hold data to flush
+  while (in.pos < in.size || (ret != 0 && outPos == dst.size()))
   {
     if (outPos >= dst.size())
-      dst.resize(dst.size() * 2);
+    {
+      if (dst.size() >= max_decompressed_size)
+      {
+        ZSTD_freeDStream(dstream);
+        throw_too_large("zstd");
+      }
+      dst.resize(std::min(dst.size() * 2, max_decompressed_size));
+    }
 
     ZSTD_outBuffer out{dst.data() + outPos, dst.size() - outPos, 0};
-    std::size_t ret = ZSTD_decompressStream(dstream, &out, &in);
+    ret = ZSTD_decompressStream(dstream, &out, &in);
     if (ZSTD_isError(ret))
     {
       ZSTD_freeDStream(dstream);

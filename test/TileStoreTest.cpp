@@ -16,6 +16,7 @@
 #define BOOST_TEST_MODULE TileStoreTest
 #include <boost/test/included/unit_test.hpp>
 #include <macgyver/CacheStats.h>
+#include <macgyver/Exception.h>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -25,6 +26,8 @@
 #include <string>
 #include <unistd.h>
 #include <vector>
+#include <zlib.h>
+#include <zstd.h>
 
 using namespace SmartMet::Engine::OSM;
 
@@ -395,4 +398,69 @@ BOOST_AUTO_TEST_CASE(postgresql_datasets, *boost::unit_test::precondition(
   BOOST_CHECK_EQUAL(content(store.getTile("pgtest", 1, 1, 1)), "single 1/1/1");
 
   std::filesystem::remove(conf);
+}
+
+namespace
+{
+std::vector<std::byte> gzip(const std::string& data)
+{
+  z_stream zs{};
+  BOOST_REQUIRE(deflateInit2(&zs, 9, Z_DEFLATED, 16 + MAX_WBITS, 9, Z_DEFAULT_STRATEGY) == Z_OK);
+  std::vector<std::byte> out(deflateBound(&zs, data.size()));
+  zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(data.data()));
+  zs.avail_in = data.size();
+  zs.next_out = reinterpret_cast<Bytef*>(out.data());
+  zs.avail_out = out.size();
+  BOOST_REQUIRE(deflate(&zs, Z_FINISH) == Z_STREAM_END);
+  out.resize(zs.total_out);
+  deflateEnd(&zs);
+  return out;
+}
+
+std::vector<std::byte> zstd(const std::string& data, bool known_size)
+{
+  std::vector<std::byte> out(ZSTD_compressBound(data.size()));
+  if (known_size)
+  {
+    auto n = ZSTD_compress(out.data(), out.size(), data.data(), data.size(), 19);
+    BOOST_REQUIRE(!ZSTD_isError(n));
+    out.resize(n);
+    return out;
+  }
+  // A streamed frame does not record its content size
+  ZSTD_CStream* cs = ZSTD_createCStream();
+  ZSTD_initCStream(cs, 19);
+  ZSTD_inBuffer in{data.data(), data.size(), 0};
+  ZSTD_outBuffer o{out.data(), out.size(), 0};
+  while (in.pos < in.size)
+    BOOST_REQUIRE(!ZSTD_isError(ZSTD_compressStream(cs, &o, &in)));
+  BOOST_REQUIRE(ZSTD_endStream(cs, &o) == 0);
+  ZSTD_freeCStream(cs);
+  out.resize(o.pos);
+  return out;
+}
+
+std::size_t decompressed_size(const std::vector<std::byte>& data, Compression compression)
+{
+  return decompress(data.data(), data.size(), compression).size();
+}
+}  // namespace
+
+// Well compressible data used to fail beyond a 256:1 ratio, while the size of the output
+// was not limited for zstd. Now any ratio is fine up to a maximum output size of 64 MB.
+
+BOOST_AUTO_TEST_CASE(decompress_highly_compressible_data)
+{
+  const std::string data(10 * 1024 * 1024, 'x');
+  BOOST_CHECK_EQUAL(decompressed_size(gzip(data), Compression::Gzip), data.size());
+  BOOST_CHECK_EQUAL(decompressed_size(zstd(data, true), Compression::Zstd), data.size());
+  BOOST_CHECK_EQUAL(decompressed_size(zstd(data, false), Compression::Zstd), data.size());
+}
+
+BOOST_AUTO_TEST_CASE(decompress_output_size_is_limited)
+{
+  const std::string data(65 * 1024 * 1024, 'x');
+  BOOST_CHECK_THROW(decompressed_size(gzip(data), Compression::Gzip), Fmi::Exception);
+  BOOST_CHECK_THROW(decompressed_size(zstd(data, true), Compression::Zstd), Fmi::Exception);
+  BOOST_CHECK_THROW(decompressed_size(zstd(data, false), Compression::Zstd), Fmi::Exception);
 }
