@@ -3,7 +3,7 @@
 %define SPECNAME smartmet-engine-%{DIRNAME}
 Summary: SmartMet OSM engine
 Name: %{SPECNAME}
-Version: 26.11.13
+Version: 26.12.2
 Release: 1%{?dist}.fmi
 License: MIT
 Group: SmartMet/Engines
@@ -29,8 +29,8 @@ BuildRequires: rpm-build
 BuildRequires: gcc-c++
 BuildRequires: make
 BuildRequires: %{smartmet_boost}-devel
-BuildRequires: smartmet-library-spine-devel >= 26.10.16
-BuildRequires: smartmet-library-macgyver-devel >= 26.10.16
+BuildRequires: smartmet-library-spine-devel >= 26.12.2
+BuildRequires: smartmet-library-macgyver-devel >= 26.12.2
 BuildRequires: smartmet-library-gis-devel >= 26.10.17
 BuildRequires: smartmet-utils-devel >= 26.4.2
 BuildRequires: %{smartmet_fmt_devel}
@@ -57,8 +57,8 @@ Requires: libpqxx
 %endif
 %endif
 Requires: %{smartmet_boost}-thread
-Requires: smartmet-library-spine >= 26.10.17
-Requires: smartmet-library-macgyver >= 26.10.17
+Requires: smartmet-library-spine >= 26.12.2
+Requires: smartmet-library-macgyver >= 26.12.2
 Requires: smartmet-library-gis >= 26.10.17
 Requires: %{smartmet_fmt}
 Requires: gdal312-libs
@@ -85,8 +85,8 @@ Summary: SmartMet %{SPECNAME} development headers
 Group: SmartMet/Development
 Provides: %{SPECNAME}-devel
 Requires: %{SPECNAME} = %{version}-%{release}
-Requires: smartmet-library-spine-devel >= 26.10.16
-Requires: smartmet-library-macgyver-devel >= 26.10.16
+Requires: smartmet-library-spine-devel >= 26.12.2
+Requires: smartmet-library-macgyver-devel >= 26.12.2
 %description -n %{SPECNAME}-devel
 SmartMet %{SPECNAME} development headers.
 
@@ -117,6 +117,11 @@ rm -rf $RPM_BUILD_ROOT
 %{_includedir}/smartmet/engines/%{DIRNAME}/*.h
 
 %changelog
+* Wed Dec  2 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.12.2-1.fmi
+- A rejected PMTiles file is closed only once
+- No division by zero when the coordinate precision is negative
+- The case of the letters Ÿ, ÿ and ſ is changed correctly in style expressions
+
 * Fri Nov 13 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.11.13-1.fmi
 - Include cleanup: headers include what they use and prefer forward declarations,
   unnecessary includes removed. No functional changes, but code using these headers may
