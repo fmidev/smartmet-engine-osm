@@ -3,7 +3,7 @@
 %define SPECNAME smartmet-engine-%{DIRNAME}
 Summary: SmartMet OSM engine
 Name: %{SPECNAME}
-Version: 26.12.2
+Version: 26.12.3
 Release: 1%{?dist}.fmi
 License: MIT
 Group: SmartMet/Engines
@@ -29,9 +29,9 @@ BuildRequires: rpm-build
 BuildRequires: gcc-c++
 BuildRequires: make
 BuildRequires: %{smartmet_boost}-devel
-BuildRequires: smartmet-library-spine-devel >= 26.12.2
-BuildRequires: smartmet-library-macgyver-devel >= 26.12.2
-BuildRequires: smartmet-library-gis-devel >= 26.10.17
+BuildRequires: smartmet-library-spine-devel >= 26.12.3
+BuildRequires: smartmet-library-macgyver-devel >= 26.12.3
+BuildRequires: smartmet-library-gis-devel >= 26.12.3
 BuildRequires: smartmet-utils-devel >= 26.4.2
 BuildRequires: %{smartmet_fmt_devel}
 BuildRequires: gdal312-devel
@@ -57,9 +57,9 @@ Requires: libpqxx
 %endif
 %endif
 Requires: %{smartmet_boost}-thread
-Requires: smartmet-library-spine >= 26.12.2
-Requires: smartmet-library-macgyver >= 26.12.2
-Requires: smartmet-library-gis >= 26.10.17
+Requires: smartmet-library-spine >= 26.12.3
+Requires: smartmet-library-macgyver >= 26.12.3
+Requires: smartmet-library-gis >= 26.12.3
 Requires: %{smartmet_fmt}
 Requires: gdal312-libs
 Requires: jsoncpp
@@ -88,8 +88,8 @@ Summary: SmartMet %{SPECNAME} development headers
 Group: SmartMet/Development
 Provides: %{SPECNAME}-devel
 Requires: %{SPECNAME} = %{version}-%{release}
-Requires: smartmet-library-spine-devel >= 26.12.2
-Requires: smartmet-library-macgyver-devel >= 26.12.2
+Requires: smartmet-library-spine-devel >= 26.12.3
+Requires: smartmet-library-macgyver-devel >= 26.12.3
 %description -n %{SPECNAME}-devel
 SmartMet %{SPECNAME} development headers.
 
@@ -120,6 +120,9 @@ rm -rf $RPM_BUILD_ROOT
 %{_includedir}/smartmet/engines/%{DIRNAME}/*.h
 
 %changelog
+* Thu Dec 3 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.12.3-1.fmi
+- Repackaged due to the ABI change of the date library in macgyver
+
 * Wed Dec  2 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.12.2-1.fmi
 - A rejected PMTiles file is closed only once
 - No division by zero when the coordinate precision is negative
