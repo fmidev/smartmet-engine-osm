@@ -72,6 +72,9 @@ Requires: %{smartmet_boost}-program-options
 Requires: curl
 Requires: python3
 Requires: util-linux
+
+#TestRequires: jsoncpp-devel
+
 Provides: %{SPECNAME}
 
 %description
