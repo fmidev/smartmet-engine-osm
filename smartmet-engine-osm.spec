@@ -4,7 +4,7 @@
 Summary: SmartMet OSM engine
 Name: %{SPECNAME}
 Version: 26.12.3
-Release: 2%{?dist}.fmi
+Release: 3%{?dist}.fmi
 License: MIT
 Group: SmartMet/Engines
 URL: https://github.com/fmidev/smartmet-engine-osm
@@ -120,6 +120,9 @@ rm -rf $RPM_BUILD_ROOT
 %{_includedir}/smartmet/engines/%{DIRNAME}/*.h
 
 %changelog
+* Thu Dec 3 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.12.3-3.fmi
+- Keep tiles decoded without layers apart from tiles decoded with all layers
+
 * Thu Dec 3 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.12.3-2.fmi
 - Limit decompressed PMTiles data to 64 MB instead of a 256:1 ratio
 
