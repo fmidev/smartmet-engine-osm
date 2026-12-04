@@ -3,8 +3,8 @@
 %define SPECNAME smartmet-engine-%{DIRNAME}
 Summary: SmartMet OSM engine
 Name: %{SPECNAME}
-Version: 26.12.3
-Release: 3%{?dist}.fmi
+Version: 26.12.4
+Release: 1%{?dist}.fmi
 License: MIT
 Group: SmartMet/Engines
 URL: https://github.com/fmidev/smartmet-engine-osm
@@ -115,12 +115,17 @@ rm -rf $RPM_BUILD_ROOT
 %{_bindir}/smartmet-osm-pgload
 %defattr(0664,root,root,0775)
 %{_datadir}/smartmet/osm/styles/*.json
+%dir %{_datadir}/smartmet/config-schema
+%{_datadir}/smartmet/config-schema/engines.osm.json
 
 %files -n %{SPECNAME}-devel
 %defattr(0664,root,root,0775)
 %{_includedir}/smartmet/engines/%{DIRNAME}/*.h
 
 %changelog
+* Fri Dec 04 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.12.4-1.fmi
+- Added a schema of the configuration settings, installed as /usr/share/smartmet/config-schema/engines.osm.json
+
 * Thu Dec 3 2026 Mika Heiskanen <mika.heiskanen@fmi.fi> - 26.12.3-3.fmi
 - Keep tiles decoded without layers apart from tiles decoded with all layers
 

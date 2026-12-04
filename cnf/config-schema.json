@@ -1,0 +1,141 @@
+{
+  "schema": "smartmet-config-schema/1",
+  "module": "engines.osm",
+  "package": "smartmet-engine-osm",
+  "format": "libconfig",
+  "doc": "OSM engine: PMTiles basemap datasets from files or PostgreSQL, and MapLibre styles.",
+  "root": {
+    "type": "group",
+    "settings": {
+      "directory": {
+        "type": "string",
+        "format": "path",
+        "pathBase": "absolute",
+        "doc": "Data directory: each subdirectory and each *.pmtiles file directly in it is a dataset."
+      },
+      "styles": {
+        "type": "string",
+        "default": "/usr/share/smartmet/osm/styles",
+        "format": "path",
+        "pathBase": "absolute",
+        "doc": "Directory of the MapLibre style JSON files."
+      },
+      "rescan_interval": {
+        "type": "int",
+        "default": 60,
+        "min": 0,
+        "rangeLevel": "error",
+        "unit": "seconds",
+        "doc": "Interval of directory rescans; 0 disables."
+      },
+      "min_file_age": {
+        "type": "int",
+        "default": 10,
+        "unit": "seconds",
+        "doc": "Files modified more recently are not opened yet."
+      },
+      "tile_cache_mb": {
+        "type": "int",
+        "default": 512,
+        "min": 0,
+        "unit": "MB",
+        "doc": "Cache of decompressed tiles."
+      },
+      "decoded_cache_mb": {
+        "type": "int",
+        "default": 1024,
+        "min": 0,
+        "unit": "MB",
+        "doc": "Cache of decoded tiles used for rendering."
+      },
+      "leaf_cache_size": {
+        "type": "int",
+        "default": 256,
+        "min": 0,
+        "doc": "Decoded leaf directories per file."
+      },
+      "file_access": {
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "mmap",
+          "pread"
+        ],
+        "doc": "How files are read; auto = mmap on local disks, pread on network file systems."
+      },
+      "datasets": {
+        "type": "group",
+        "doc": "Explicitly named datasets in other locations.",
+        "map": {
+          "node": {
+            "type": "group",
+            "doc": "A dataset: directory or files is required.",
+            "settings": {
+              "directory": {
+                "type": "string",
+                "format": "path",
+                "pathBase": "absolute"
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "path",
+                  "pathBase": "absolute"
+                }
+              }
+            }
+          }
+        }
+      },
+      "postgresql": {
+        "type": "group",
+        "doc": "Datasets published in PostgreSQL with smartmet-osm-pgload; combined with directory datasets of the same name.",
+        "settings": {
+          "host": {
+            "type": "string",
+            "default": "localhost"
+          },
+          "port": {
+            "type": "int",
+            "default": 5432,
+            "min": 1,
+            "max": 65535
+          },
+          "database": {
+            "type": "string",
+            "doc": "Required when the postgresql group is given."
+          },
+          "username": {
+            "type": "string",
+            "default": "",
+            "secret": true
+          },
+          "password": {
+            "type": "string",
+            "default": "",
+            "secret": true
+          },
+          "connect_timeout": {
+            "type": "int",
+            "default": 10,
+            "min": 0,
+            "unit": "seconds"
+          },
+          "schema": {
+            "type": "string",
+            "default": "osm",
+            "doc": "Lower case letters, digits and underscores only; anything else stops the engine."
+          },
+          "max_idle_connections": {
+            "type": "int",
+            "default": 8,
+            "min": 0,
+            "doc": "Connections kept open between requests."
+          }
+        }
+      }
+    }
+  }
+}

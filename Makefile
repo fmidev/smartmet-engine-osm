@@ -90,6 +90,8 @@ install:
 	  echo $(INSTALL_DATA) $$style $(datadir)/smartmet/osm/styles/; \
 	  $(INSTALL_DATA) $$style $(datadir)/smartmet/osm/styles/; \
 	done
+	@mkdir -p $(datadir)/smartmet/config-schema
+	$(INSTALL_DATA) cnf/config-schema.json $(datadir)/smartmet/config-schema/engines.osm.json
 
 test:
 	if test -f test/Makefile ; then $(MAKE) -C test $@; fi
