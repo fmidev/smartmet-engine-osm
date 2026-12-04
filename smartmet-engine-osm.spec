@@ -90,6 +90,7 @@ Provides: %{SPECNAME}-devel
 Requires: %{SPECNAME} = %{version}-%{release}
 Requires: smartmet-library-spine-devel >= 26.12.3
 Requires: smartmet-library-macgyver-devel >= 26.12.3
+Requires: jsoncpp-devel
 %description -n %{SPECNAME}-devel
 SmartMet %{SPECNAME} development headers.
 
